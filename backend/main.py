@@ -50,12 +50,14 @@ def analyze_video(video: UploadFile = File(...)):
 
     input_path = UPLOAD_DIR / f"{job_id}_{Path(video.filename).name}"
     output_path = RESULT_DIR / f"{job_id}_annotated.mp4"
+
     print("Generated unique filenames")
 
     # Save uploaded video
     with input_path.open("wb") as buffer:
         shutil.copyfileobj(video.file, buffer)
-    print("Saved Uploaded Videos")
+
+    print("Saved Uploaded Video")
 
     # Open uploaded video
     cap = cv2.VideoCapture(str(input_path))
@@ -71,11 +73,33 @@ def analyze_video(video: UploadFile = File(...)):
             status_code=400,
             detail="Unable to read uploaded video"
         )
+
+    # Get total frame count
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    if total_frames <= 0:
+        cap.release()
+        input_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status_code=400,
+            detail="Unable to determine video frame count"
+        )
+
     print(f"Total Frames: {total_frames}")
-    print(f"Video FPS: {fps}")
+    print(f"Original Video FPS: {fps}")
+
+    # Analyse 2 frames per second
+    analysis_fps = 1
+    frame_interval = max(1, round(fps / analysis_fps))
+
+    total_analysis_frames = (total_frames + frame_interval - 1) // frame_interval
+
+    print(f"Analysis FPS: {analysis_fps}")
+    print(f"Frames to Analyse: {total_analysis_frames}")
 
     # Create output video
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+
     writer = cv2.VideoWriter(
         str(output_path),
         fourcc,
@@ -92,13 +116,8 @@ def analyze_video(video: UploadFile = File(...)):
             detail="Unable to create output video"
         )
 
-    # Getting total frame counts 
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    print(f"Total Frames: {total_frames}")
-    print(f"Video FPS: {fps}")
-
-    # Print Progress approximately once every second of video
-    progress_interval = max(1, int(fps))
+    # Initialise tracking variables
+    frame_count = 0
     processed_frames = 0
     start_time = time.time()
 
@@ -110,46 +129,60 @@ def analyze_video(video: UploadFile = File(...)):
             if not ret:
                 break
 
-            # Run YOLO detection
-            results = model.predict(
-                frame,
-                conf=CONFIDENCE,
-                verbose=False
-            )
+            # Analyse only selected frames
+            if frame_count % frame_interval == 0:
 
-            # Draw bounding boxes
-            annotated_frame = results[0].plot()
+                # Resizing Frames
+                # resized_frame = cv2.resize(frame, (640, 640))
 
+                # Run YOLO detection
+                results = model.predict(
+                    frame,
+                    conf=CONFIDENCE,
+                    verbose=False,
+                    device="xpu:0"
+                )
+
+                # Draw bounding boxes
+                annotated_frame = results[0].plot()
+
+                processed_frames += 1
+
+            else:
+                # Keep skipped frames unchanged
+                annotated_frame = frame
+
+            # Write every frame to preserve original video duration
             writer.write(annotated_frame)
-            processed_frames += 1
 
-            # Display progress periodically
-            if processed_frames % progress_interval == 0 or processed_frames == total_frames:
+            frame_count += 1
+
+            # Display progress once per second of original video
+            if frame_count % max(1, int(fps)) == 0 or frame_count == total_frames:
 
                 elapsed_time = time.time() - start_time
 
-                # Calculate processing speed
-                processing_fps = processed_frames / elapsed_time
+                processing_fps = frame_count / elapsed_time
 
-                # Calculate percentage completed
-                progress = (processed_frames / total_frames) * 100
+                progress = (frame_count / total_frames) * 100
 
-                # Estimate remaining time
-                remaining_frames = total_frames - processed_frames
+                remaining_frames = total_frames - frame_count
+                
                 remaining_time = remaining_frames / processing_fps
 
                 print(
                     f"Progress: {progress:.1f}% | "
-                    f"Frames: {processed_frames}/{total_frames} | "
-                    f"Speed: {processing_fps:.2f} FPS | "
-                    f"Time elapsed: {elapsed_time:.1f}s | "
-                    f"Estimated remaining: {remaining_time:.1f}s"
+                    f"Frames Analysed: {processed_frames}/{total_analysis_frames} | "
+                    f"Speed: {processing_fps:.2f} Video FPS | "
+                    f"Elapsed: {elapsed_time:.1f}s | "
+                    f"Remaining: {remaining_time:.1f}s"
                 )
 
     finally:
         cap.release()
         writer.release()
         input_path.unlink(missing_ok=True)
+
         print("Everything has been released")
 
     # Return processed video
@@ -158,6 +191,7 @@ def analyze_video(video: UploadFile = File(...)):
         media_type="video/mp4",
         filename="annotated_video.mp4"
     )
+
 
 if __name__ == "__main__":
     uvicorn.run(
