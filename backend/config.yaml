@@ -1,0 +1,20 @@
+# Directory Configuration
+directories:
+  models: models
+  uploads: uploads
+  results: results
+
+# Model Configuration
+model:
+  filename: vision.pt
+  confidence: 0.25
+
+# Video Configuration
+video:
+  output_format: mp4
+  codec: mp4v
+
+# API Configuration
+api:
+  host: 127.0.0.1
+  port: 8000
