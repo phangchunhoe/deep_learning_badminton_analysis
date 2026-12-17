@@ -1,214 +1,222 @@
-import { useState, useEffect, useRef } from "react";
+
+import { useEffect, useRef, useState } from "react";
 import "./Upload.css";
 import { useNavigate } from "react-router-dom";
+import { useFiles } from "./context/FileContext.jsx";
 
 export default function Upload() {
-  // Enabling Navigation to the next page
-  const navigate = useNavigate();
 
-  // Store uploaded files
-  const [files, setFiles] = useState([]);
-  const [isDragging, setIsDragging] = useState(false);
+    const navigate = useNavigate();
 
-  // Keep track of files for preview cleanup
-  const filesRef = useRef(files);
+    // Get shared file state
+    const { files, setFiles } = useFiles();
 
-  useEffect(() => {
-    filesRef.current = files;
-  }, [files]);
+    const [isDragging, setIsDragging] = useState(false);
 
-  // Clean up temporary preview URLs when component unmounts
-  useEffect(() => {
-    return () => {
-      filesRef.current.forEach((item) => {
-        URL.revokeObjectURL(item.preview);
-      });
+    // Keep track of files for preview cleanup
+    const filesRef = useRef(files);
+
+    useEffect(() => {
+        filesRef.current = files;
+    }, [files]);
+
+    // Clean up preview URLs when leaving Upload
+    useEffect(() => {
+        return () => {
+            filesRef.current.forEach((item) => {
+                URL.revokeObjectURL(item.preview);
+            });
+        };
+    }, []);
+
+    // Process selected or dropped files
+    const processFiles = (selectedFiles) => {
+
+        const validFiles = Array.from(selectedFiles).filter(file => {
+            const extension = file.name.split('.').pop().toLowerCase();
+
+            return ['jpg', 'jpeg', 'png', 'mp4'].includes(extension);
+        });
+
+        const newFiles = validFiles.map(file => ({
+            id: crypto.randomUUID(),
+            file: file,
+            preview: URL.createObjectURL(file)
+        }));
+
+        setFiles(previousFiles => [...previousFiles, ...newFiles]);
     };
-  }, []);
 
-  // Handle file selection
+    // Handle normal file selection
+    const handleFileUpload = (event) => {
+        processFiles(event.target.files);
+        event.target.value = '';
+    };
 
-  // Process selected or dropped files
-  const processFiles = (selectedFiles) => {
+    // Handle drag and drop
+    const handleDrop = (event) => {
+        event.preventDefault();
+        setIsDragging(false);
 
-    const validFiles = Array.from(selectedFiles).filter(file => {
-      const extension = file.name.split('.').pop().toLowerCase()
+        processFiles(event.dataTransfer.files);
+    };
 
-      return ['jpg', 'jpeg', 'png', 'mp4'].includes(extension)
-    })
+    // Remove uploaded file
+    const removeFile = (id) => {
 
-    const newFiles = validFiles.map(file => ({
-      id: crypto.randomUUID(),
-      file: file,
-      preview: URL.createObjectURL(file)
-    }))
+        const selectedFile = files.find(item => item.id === id);
 
-    setFiles(previousFiles => [...previousFiles, ...newFiles])
-  }
+        if (selectedFile) {
+            URL.revokeObjectURL(selectedFile.preview);
+        }
 
-  // Handle normal file selection
-  const handleFileUpload = (event) => {
+        setFiles(previousFiles =>
+            previousFiles.filter(item => item.id !== id)
+        );
+    };
 
-    processFiles(event.target.files)
+    // Navigate to analysis page
+    const handleAnalysis = () => {
+        navigate("/analysis");
+    };
 
-    event.target.value = ''
-  }
+    return (
+        <div className="app">
 
-  // Handle files dragged and dropped
-  const handleDrop = (event) => {
+            <nav className="navbar">
+                <h2>Badminton Analysis</h2>
+            </nav>
 
-    event.preventDefault()
+            <main className="main-content">
 
-    setIsDragging(false)
+                <h1>Badminton Performance Analysis</h1>
 
-    processFiles(event.dataTransfer.files)
-  }
+                <p className="subtitle">
+                    Upload your badminton footage or images to get started with
+                    performance analysis.
+                </p>
 
+                <section
+                    className={`upload-section ${isDragging ? 'drag-active' : ''}`}
+                    onDragEnter={(event) => {
+                        event.preventDefault();
+                        setIsDragging(true);
+                    }}
+                    onDragOver={(event) => {
+                        event.preventDefault();
+                        setIsDragging(true);
+                    }}
+                    onDragLeave={(event) => {
+                        event.preventDefault();
 
-  // Remove an uploaded file
-  const removeFile = (id) => {
-    const selectedFile = files.find((item) => item.id === id);
+                        if (!event.currentTarget.contains(event.relatedTarget)) {
+                            setIsDragging(false);
+                        }
+                    }}
+                    onDrop={handleDrop}
+                >
 
-    if (selectedFile) {
-      URL.revokeObjectURL(selectedFile.preview);
-    }
+                    <div className="upload-icon">↑</div>
 
-    setFiles((previousFiles) => previousFiles.filter((item) => item.id !== id));
-  };
+                    <h3>Upload your files</h3>
 
-  // Placeholder for future YOLOv26 integration
-  const handleAnalysis = () => {
-    navigate("/analysis");
-  };
+                    <p>
+                        Drag and drop your badminton images or videos here.
+                    </p>
 
-  return (
-    <div className="app">
-      {/* Navigation bar */}
-      <nav className="navbar">
-        <h2>Badminton Analysis</h2>
-      </nav>
+                    <label htmlFor="file-upload" className="upload-button">
+                        Browse Files
+                    </label>
 
-      {/* Main content */}
-      <main className="main-content">
-        <h1>Badminton Performance Analysis</h1>
-
-        <p className="subtitle">
-          Upload your badminton footage or images to get started with
-          performance analysis.
-        </p>
-
-        {/* Upload section */}
-        <section
-          className={`upload-section ${isDragging ? 'drag-active' : ''}`}
-
-          onDragEnter={(event) => {
-            event.preventDefault()
-            setIsDragging(true)
-          }}
-
-          onDragOver={(event) => {
-            event.preventDefault()
-            setIsDragging(true)
-          }}
-
-          onDragLeave={(event) => {
-            event.preventDefault()
-
-            if (!event.currentTarget.contains(event.relatedTarget)) {
-              setIsDragging(false)
-            }
-          }}
-
-          onDrop={handleDrop}
-        >
-
-          <div className="upload-icon">
-            ↑
-          </div>
-
-          <h3>Upload your files</h3>
-
-          <p>
-            Drag and drop your badminton images or videos here.
-          </p>
-
-          {/* Browse Files button */}
-          <label htmlFor="file-upload" className="upload-button">
-            Browse Files
-          </label>
-
-          {/* Hidden file input */}
-          <input
-            id="file-upload"
-            type="file"
-            accept=".jpg,.jpeg,.png,.mp4,image/jpeg,image/png,video/mp4"
-            multiple
-            onChange={handleFileUpload}
-            hidden
-          />
-
-          <span className="file-types">
-            Supported formats: JPG, PNG, MP4
-          </span>
-
-        </section>
-
-
-        {/* Preview section */}
-        <section className="preview-section">
-          <div className="preview-heading">
-            <h3>Uploaded Assets</h3>
-            <span>{files.length} file(s) selected</span>
-          </div>
-
-          {files.length === 0 ? (
-            <div className="empty-state">
-              <p>No files uploaded yet.</p>
-            </div>
-          ) : (
-            <div className="file-grid">
-              {files.map((item) => (
-                <div className="file-card" key={item.id}>
-                  {item.file.type.startsWith("image/") ? (
-                    <img
-                      src={item.preview}
-                      alt={item.file.name}
-                      className="file-preview"
+                    <input
+                        id="file-upload"
+                        type="file"
+                        accept=".jpg,.jpeg,.png,.mp4,image/jpeg,image/png,video/mp4"
+                        multiple
+                        onChange={handleFileUpload}
+                        hidden
                     />
-                  ) : (
-                    <video
-                      src={item.preview}
-                      className="file-preview"
-                      controls
-                    />
-                  )}
 
-                  <div className="file-info">
-                    <span className="file-name">{item.file.name}</span>
+                    <span className="file-types">
+                        Supported formats: JPG, PNG, MP4
+                    </span>
 
-                    <button
-                      className="remove-button"
-                      onClick={() => removeFile(item.id)}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+                </section>
 
-        {/* Analysis button */}
-        <button
-          className="analyse-button"
-          onClick={handleAnalysis}
-          disabled={files.length === 0}
-        >
-          Start Analysis →
-        </button>
-      </main>
-    </div>
-  );
+                <section className="preview-section">
+
+                    <div className="preview-heading">
+                        <h3>Uploaded Assets</h3>
+                        <span>{files.length} file(s) selected</span>
+                    </div>
+
+                    {files.length === 0 ? (
+
+                        <div className="empty-state">
+                            <p>No files uploaded yet.</p>
+                        </div>
+
+                    ) : (
+
+                        <div className="file-grid">
+
+                            {files.map((item) => (
+
+                                <div className="file-card" key={item.id}>
+
+                                    {item.file.type.startsWith("image/") ? (
+
+                                        <img
+                                            src={item.preview}
+                                            alt={item.file.name}
+                                            className="file-preview"
+                                        />
+
+                                    ) : (
+
+                                        <video
+                                            src={item.preview}
+                                            className="file-preview"
+                                            controls
+                                        />
+
+                                    )}
+
+                                    <div className="file-info">
+
+                                        <span className="file-name">
+                                            {item.file.name}
+                                        </span>
+
+                                        <button
+                                            className="remove-button"
+                                            onClick={() => removeFile(item.id)}
+                                        >
+                                            Remove
+                                        </button>
+
+                                    </div>
+
+                                </div>
+
+                            ))}
+
+                        </div>
+
+                    )}
+
+                </section>
+
+                <button
+                    className="analyse-button"
+                    onClick={handleAnalysis}
+                    disabled={files.length === 0}
+                >
+                    Start Analysis →
+                </button>
+
+            </main>
+
+        </div>
+    );
 }
-
