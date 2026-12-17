@@ -1,6 +1,6 @@
 
 import { useState, useEffect } from "react";
-import { useFiles } from "./context/FileContext.jsx";
+import { useFiles } from "./FileContent.jsx";
 
 export default function Analysis() {
 

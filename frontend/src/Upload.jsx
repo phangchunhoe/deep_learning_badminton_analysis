@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import "./Upload.css";
 import { useNavigate } from "react-router-dom";
-import { useFiles } from "./context/FileContext.jsx";
+import { useFiles } from "./FileContent.jsx";
 
 export default function Upload() {
 

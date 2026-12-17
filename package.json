@@ -3,6 +3,7 @@
     "version": "1.0.0",
     "private": true,
     "scripts": {
-        "dev": "npm --prefix frontend run dev" 
+        "dev": "npm --prefix frontend run dev",
+        "backend": "cd backend && py main.py"
     }
 }
