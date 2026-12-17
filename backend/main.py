@@ -1,41 +1,95 @@
-
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-import torch
-from ultralytics import YOLO
-
-import cv2
 import shutil
+import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
+
+import cv2
 import uvicorn
-import time
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
+from ultralytics import YOLO
 
-app = FastAPI()
-
-# Allow communication with React
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:8000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Import directories
 from config import (
     MODEL_PATH,
     UPLOAD_DIR,
     RESULT_DIR,
     CONFIDENCE,
-    VIDEO_CODEC,
     HOST,
-    PORT
+    PORT,
 )
 
-# Load your trained YOLO model once
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+DEVICE = "cpu"          # see notes on OpenVINO ("intel:gpu") for Arc GPUs
+IMG_SIZE = 416
+ANALYSIS_FPS = 1        # frames per second of video that get a fresh detection
+MAX_BAD_READS = 30      # consecutive unreadable frames tolerated before giving up
+EOF_TOLERANCE = 0.98    # CAP_PROP_FRAME_COUNT is only an estimate
+KEEP_RESULTS = True     # debugging: keep output files in RESULT_DIR (set False later)
+
+app = FastAPI()
+
+# Must be the origin of your React dev server (NOT the backend's own port).
+# Vite = 5173, Create React App = 3000.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Truncated"],
+)
+
+# Load the trained model once. The lock stops two requests from using the
+# same predictor at the same time (YOLO predictors are not thread-safe).
 model = YOLO(str(MODEL_PATH))
+inference_lock = threading.Lock()
+
+
+def find_ffmpeg():
+    """System ffmpeg if present, otherwise the one bundled with imageio-ffmpeg
+    (pip install imageio-ffmpeg)."""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        return None
+
+
+def to_browser_mp4(src: Path, dst: Path) -> Path:
+    """OpenCV's 'mp4v' output will not play in Chrome/Firefox.
+    Re-encode to H.264 with ffmpeg so the <video> tag can play it."""
+    ffmpeg = find_ffmpeg()
+    if ffmpeg is None:
+        print("WARNING: ffmpeg not found on PATH - returning mp4v file, "
+              "which most browsers cannot play.")
+        return src
+
+    cmd = [
+        ffmpeg, "-y", "-loglevel", "error",
+        "-i", str(src),
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",   # H.264 needs even width/height
+        "-c:v", "libx264", "-preset", "veryfast",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        str(dst),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        print(f"WARNING: ffmpeg re-encode failed: {result.stderr.strip()}")
+        return src
+
+    if not KEEP_RESULTS:
+        src.unlink(missing_ok=True)
+    return dst
 
 
 @app.get("/")
@@ -46,166 +100,168 @@ def home():
 @app.post("/analyze")
 def analyze_video(video: UploadFile = File(...)):
 
-    # Generate unique filenames
     job_id = str(uuid.uuid4())
-
     input_path = UPLOAD_DIR / f"{job_id}_{Path(video.filename).name}"
-    output_path = RESULT_DIR / f"{job_id}_annotated.mp4"
-
-    print("Generated unique filenames")
+    raw_path = RESULT_DIR / f"{job_id}_raw.mp4"
+    final_path = RESULT_DIR / f"{job_id}_annotated.mp4"
 
     # Save uploaded video
     with input_path.open("wb") as buffer:
         shutil.copyfileobj(video.file, buffer)
+    print(f"Saved upload: {input_path.name} ({input_path.stat().st_size / 1e6:.1f} MB)")
 
-    print("Saved Uploaded Video")
-
-    # Open uploaded video
     cap = cv2.VideoCapture(str(input_path))
+
+    # Check the capture opened BEFORE trusting any of its properties
+    if not cap.isOpened():
+        cap.release()
+        input_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail="Unable to read uploaded video")
 
     fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-
-    if not cap.isOpened() or fps <= 0 or width <= 0 or height <= 0:
-        cap.release()
-        input_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=400,
-            detail="Unable to read uploaded video"
-        )
-
-    # Get total frame count
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-    if total_frames <= 0:
+    if fps <= 0 or width <= 0 or height <= 0 or total_frames <= 0:
         cap.release()
         input_path.unlink(missing_ok=True)
-        raise HTTPException(
-            status_code=400,
-            detail="Unable to determine video frame count"
-        )
+        raise HTTPException(status_code=400, detail="Video metadata is invalid")
 
-    print(f"Total Frames: {total_frames}")
-    print(f"Original Video FPS: {fps}")
-
-    # Analyse 2 frames per second
-    analysis_fps = 1
-    frame_interval = max(1, round(fps / analysis_fps))
-
+    frame_interval = max(1, round(fps / ANALYSIS_FPS))
     total_analysis_frames = (total_frames + frame_interval - 1) // frame_interval
 
-    print(f"Analysis FPS: {analysis_fps}")
-    print(f"Frames to Analyse: {total_analysis_frames}")
+    print(f"Frames: {total_frames} | FPS: {fps:.2f} | Size: {width}x{height}")
+    print(f"Detecting every {frame_interval} frames ({total_analysis_frames} detections)")
 
-    # Create output video
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+    writer = None   # created from the first decoded frame so the sizes always match
 
-    writer = cv2.VideoWriter(
-        str(output_path),
-        fourcc,
-        fps,
-        (width, height)
-    )
-
-    if not writer.isOpened():
-        cap.release()
-        input_path.unlink(missing_ok=True)
-
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to create output video"
-        )
-
-    # Initialise tracking variables
     frame_count = 0
     processed_frames = 0
+    bad_streak = 0
+    total_bad = 0
+    last_result = None      # most recent YOLO result, reused on skipped frames
+    last_output = None      # most recent frame written, reused if a read fails
+    progress_every = max(1, int(fps))
+    truncated = False
+    succeeded = False
     start_time = time.time()
 
     try:
         while True:
-
             ret, frame = cap.read()
 
             if not ret:
-                break
+                # cap.read() returns False both at the true end of the video
+                # AND when the decoder hits a bad packet. Tell them apart.
+                if frame_count >= total_frames * EOF_TOLERANCE:
+                    break  # genuine end of video
 
-            # Analyse only selected frames
-            if frame_count % frame_interval == 0:
+                bad_streak += 1
+                total_bad += 1
 
-                # Resizing Frames
-                # resized_frame = cv2.resize(frame, (640, 640))
+                if last_output is None or bad_streak > MAX_BAD_READS:
+                    print(f"ERROR: decoder gave up at frame {frame_count}/{total_frames}. "
+                          f"The input video is probably damaged at this point.")
+                    break
 
-                # Run YOLO detection
-                results = model.predict(
-                    frame,
-                    conf=CONFIDENCE,
-                    verbose=False,
-                    max_det = 100,
-                    imgsz = 416,
-                    device="cpu",
+                # Repeat the previous frame so the output keeps its duration
+                writer.write(last_output)
+                frame_count += 1
+                continue
+
+            bad_streak = 0
+
+            if writer is None:
+                # Use the real decoded frame size. CAP_PROP_FRAME_WIDTH/HEIGHT can
+                # disagree with it (e.g. rotated phone videos), and OpenCV silently
+                # writes nothing when the sizes don't match.
+                frame_h, frame_w = frame.shape[:2]
+                if (frame_w, frame_h) != (width, height):
+                    print(f"NOTE: metadata says {width}x{height} but frames are "
+                          f"{frame_w}x{frame_h}; using the frame size.")
+                writer = cv2.VideoWriter(
+                    str(raw_path),
+                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    fps,
+                    (frame_w, frame_h),
                 )
+                if not writer.isOpened():
+                    raise HTTPException(status_code=500,
+                                        detail="Unable to create output video")
 
-                # torch.xpu.synchronize()
-
-                # Draw bounding boxes
-                annotated_frame = results[0].plot()
-
-                del results
-                # torch.xpu.empty_cache()
-
-
+            if frame_count % frame_interval == 0:
+                with inference_lock:
+                    results = model.predict(
+                        frame,
+                        conf=CONFIDENCE,
+                        imgsz=IMG_SIZE,
+                        max_det=100,
+                        device=DEVICE,
+                        verbose=False,
+                    )
+                last_result = results[0]
+                annotated_frame = last_result.plot()
                 processed_frames += 1
 
+            elif last_result is not None:
+                # Re-draw the latest detections on the current frame so the
+                # boxes stay visible instead of flashing for 1 frame/second.
+                annotated_frame = last_result.plot(img=frame)
+
             else:
-                # Keep skipped frames unchanged
                 annotated_frame = frame
 
-            # Write every frame to preserve original video duration
             writer.write(annotated_frame)
-
+            last_output = annotated_frame
             frame_count += 1
 
-            # Display progress once per second of original video
-            if frame_count % max(1, int(fps)) == 0 or frame_count == total_frames:
-
-                elapsed_time = time.time() - start_time
-
-                processing_fps = frame_count / elapsed_time
-
-                progress = (frame_count / total_frames) * 100
-
-                remaining_frames = total_frames - frame_count
-
-                remaining_time = remaining_frames / processing_fps
-
+            if frame_count % progress_every == 0 or frame_count == total_frames:
+                elapsed = max(time.time() - start_time, 1e-6)
+                speed = frame_count / elapsed
+                remaining = max(total_frames - frame_count, 0) / speed
                 print(
-                    f"Progress: {progress:.1f}% | "
-                    f"Frames Analysed: {processed_frames}/{total_analysis_frames} | "
-                    f"Speed: {processing_fps:.2f} Video FPS | "
-                    f"Elapsed: {elapsed_time:.1f}s | "
-                    f"Remaining: {remaining_time:.1f}s"
+                    f"Progress: {frame_count / total_frames * 100:.1f}% | "
+                    f"Detections: {processed_frames}/{total_analysis_frames} | "
+                    f"Speed: {speed:.1f} video FPS | "
+                    f"Elapsed: {elapsed:.0f}s | Remaining: {remaining:.0f}s"
                 )
+
+        truncated = frame_count < total_frames * EOF_TOLERANCE
+        if truncated:
+            print(f"WARNING: output is truncated - wrote {frame_count} of "
+                  f"{total_frames} frames.")
+        if total_bad:
+            print(f"WARNING: {total_bad} unreadable frame(s) were replaced "
+                  f"by the previous frame.")
+        succeeded = True
 
     finally:
         cap.release()
-        writer.release()
+        if writer is not None:
+            writer.release()
         input_path.unlink(missing_ok=True)
+        if not succeeded:
+            raw_path.unlink(missing_ok=True)   # don't leave half-written files
 
-        print("Everything has been released")
+    if not raw_path.exists() or raw_path.stat().st_size < 1024:
+        raw_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=500,
+                            detail="No video frames were written to the output file")
+    print(f"Raw output: {raw_path.stat().st_size / 1e6:.1f} MB")
 
-    # Return processed video
+    output_path = to_browser_mp4(raw_path, final_path)
+    print(f"Output ready: {output_path} ({output_path.stat().st_size / 1e6:.1f} MB)")
+
     return FileResponse(
         path=str(output_path),
         media_type="video/mp4",
-        filename="annotated_video.mp4"
+        filename="annotated_video.mp4",
+        headers={"X-Truncated": "true" if truncated else "false"},
+        # The browser keeps its own copy as a blob, so delete the file on disk
+        background=None if KEEP_RESULTS else BackgroundTask(output_path.unlink, missing_ok=True),
     )
 
 
 if __name__ == "__main__":
-    uvicorn.run(
-        "main:app",
-        host=HOST,
-        port=PORT,
-        reload=True
-    )
+    uvicorn.run("main:app", host=HOST, port=PORT, reload=True)
