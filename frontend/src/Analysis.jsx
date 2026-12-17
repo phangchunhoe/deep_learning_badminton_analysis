@@ -32,7 +32,7 @@ export default function Analysis() {
             formData.append("video", item.file);
 
             const response = await fetch(
-                "http://localhost:8000/analyze",
+                "http://localhost:8001/analyze",
                 {
                     method: "POST",
                     body: formData
