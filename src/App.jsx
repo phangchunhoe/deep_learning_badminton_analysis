@@ -1,0 +1,159 @@
+import { useState, useEffect, useRef } from "react";
+import "./App.css";
+
+function App() {
+  // Store uploaded files
+  const [files, setFiles] = useState([]);
+
+  // Keep track of files for preview cleanup
+  const filesRef = useRef(files);
+
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  // Clean up temporary preview URLs when component unmounts
+  useEffect(() => {
+    return () => {
+      filesRef.current.forEach((item) => {
+        URL.revokeObjectURL(item.preview);
+      });
+    };
+  }, []);
+
+  // Handle file selection
+  const handleFileUpload = (event) => {
+    const selectedFiles = Array.from(event.target.files);
+
+    const validFiles = selectedFiles.filter((file) => {
+      const extension = file.name.split(".").pop().toLowerCase();
+      return ["jpg", "jpeg", "png", "mp4"].includes(extension);
+    });
+
+    const newFiles = validFiles.map((file) => ({
+      id: crypto.randomUUID(),
+      file: file,
+      preview: URL.createObjectURL(file),
+    }));
+
+    setFiles((previousFiles) => [...previousFiles, ...newFiles]);
+
+    // Allow the same file to be selected again
+    event.target.value = "";
+  };
+
+  // Remove an uploaded file
+  const removeFile = (id) => {
+    const selectedFile = files.find((item) => item.id === id);
+
+    if (selectedFile) {
+      URL.revokeObjectURL(selectedFile.preview);
+    }
+
+    setFiles((previousFiles) => previousFiles.filter((item) => item.id !== id));
+  };
+
+  // Placeholder for future YOLOv26 integration
+  const handleAnalysis = () => {
+    alert("Your files are ready for analysis!");
+  };
+
+  return (
+    <div className="app">
+      {/* Navigation bar */}
+      <nav className="navbar">
+        <h2>Badminton Analysis</h2>
+      </nav>
+
+      {/* Main content */}
+      <main className="main-content">
+        <h1>Badminton Performance Analysis</h1>
+
+        <p className="subtitle">
+          Upload your badminton footage or images to get started with
+          performance analysis.
+        </p>
+
+        {/* Upload section */}
+        <section className="upload-section">
+          <div className="upload-icon">↑</div>
+
+          <h3>Upload your files</h3>
+
+          <p>Select your badminton images or videos from your computer.</p>
+
+          <label htmlFor="file-upload" className="upload-button">
+            Browse Files
+          </label>
+
+          <input
+            id="file-upload"
+            type="file"
+            accept=".jpg,.jpeg,.png,.mp4,image/jpeg,image/png,video/mp4"
+            multiple
+            onChange={handleFileUpload}
+            hidden
+          />
+
+          <span className="file-types">Supported formats: JPG, PNG, MP4</span>
+        </section>
+
+        {/* Preview section */}
+        <section className="preview-section">
+          <div className="preview-heading">
+            <h3>Uploaded Assets</h3>
+            <span>{files.length} file(s) selected</span>
+          </div>
+
+          {files.length === 0 ? (
+            <div className="empty-state">
+              <p>No files uploaded yet.</p>
+            </div>
+          ) : (
+            <div className="file-grid">
+              {files.map((item) => (
+                <div className="file-card" key={item.id}>
+                  {item.file.type.startsWith("image/") ? (
+                    <img
+                      src={item.preview}
+                      alt={item.file.name}
+                      className="file-preview"
+                    />
+                  ) : (
+                    <video
+                      src={item.preview}
+                      className="file-preview"
+                      controls
+                    />
+                  )}
+
+                  <div className="file-info">
+                    <span className="file-name">{item.file.name}</span>
+
+                    <button
+                      className="remove-button"
+                      onClick={() => removeFile(item.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Analysis button */}
+        <button
+          className="analyse-button"
+          onClick={handleAnalysis}
+          disabled={files.length === 0}
+        >
+          Start Analysis →
+        </button>
+      </main>
+    </div>
+  );
+}
+
+export default App;
