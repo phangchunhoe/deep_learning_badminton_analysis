@@ -1,3 +1,5 @@
+# Improve performance for intel GPUs
+
 """Convert the PyTorch model to OpenVINO (run once, and again after retraining).
 
     python export_openvino.py                  # models/vision.pt, FP16

@@ -38,15 +38,40 @@ browser could play it.
    writes the browser-ready video directly. The large temporary file is gone.
 2. **Three jobs run at the same time.** While one frame is being saved, the next
    is being checked and another is being read.
-3. **Boxes are drawn once and reused.** Detection runs 2 times per second of
-   video. The same drawing is placed on the frames in between.
+3. **Boxes are drawn once and reused.** Detection runs a set number of times per
+   second of video (`analysis_fps`, originally 2). The same drawing is placed on the frames in between.
 4. **The model is warmed up when the server starts.** The first upload no longer
    pays the setup time.
 5. **OpenVINO support (optional).** The model can be converted to a format that
    runs faster on Intel hardware.
-6. **Intel Arc GPU support.** When available, the GPU reads and shrinks the video,
-   runs detection (needs OpenVINO) and saves the result. Otherwise the CPU does
-   that step instead.
+6. **Intel Arc GPU support.** See the next section.
+
+### How the GPU is used
+The code is written to give the Intel Arc GPU the four heaviest video and model
+jobs. **This has not been tested on an Intel GPU yet.**
+
+| Step | What the GPU does | How | If the GPU can't |
+|---|---|---|---|
+| 1. Decode | Unpacks the uploaded video into frames | FFmpeg with Intel Quick Sync (QSV) | OpenCV on the CPU |
+| 2. Resize | Shrinks each frame to 720p | FFmpeg `vpp_qsv` filter | OpenCV on the CPU |
+| 3. Detect | Runs the YOLO model | OpenVINO, with the model in 16-bit (FP16) | OpenVINO or PyTorch on the CPU |
+| 4. Encode | Packs the finished frames into an MP4 | FFmpeg `h264_qsv` | `libx264` on the CPU |
+
+The CPU still draws the boxes, moves frames between steps and runs the web server.
+
+**Things to know**
+- Detection uses the GPU only with the OpenVINO model (see "Turning on OpenVINO
+  and the GPU"). With `vision.pt` and `device: auto`, it runs on the CPU.
+- Videos with a rotation tag (common from phones) are decoded and resized on the CPU.
+- With more than one GPU, detection prefers the dedicated card. Decoding and
+  encoding use whichever one FFmpeg picks by default.
+
+**Checking it works:** the console should show these lines.
+```
+Video encoder: h264_qsv
+Detection: GPU (... Arc ...)
+Decoding: Intel GPU (QSV)
+```
 
 ### Technologies used
 Python, FastAPI, Uvicorn, Ultralytics YOLO, PyTorch, OpenVINO, OpenCV, NumPy,

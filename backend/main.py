@@ -321,19 +321,22 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
     """Three stages that run at the same time, joined by small queues:
 
         reader thread -> [queue] -> detection (this thread) -> [queue] -> writer thread
+        (uses multithreading)
 
     Returns the number of frames written."""
     frame_interval = max(1, round(fps / ANALYSIS_FPS))
     total_detections = (total_frames + frame_interval - 1) // frame_interval
     progress_every = max(1, int(fps))
 
-    read_queue = queue.Queue(maxsize=QUEUE_SIZE)
-    write_queue = queue.Queue(maxsize=QUEUE_SIZE)
+    # Prepare several frames in advance
+    read_queue = queue.Queue(maxsize=QUEUE_SIZE) # retrieve prepared frames
+    write_queue = queue.Queue(maxsize=QUEUE_SIZE) # save processed frames while detection continues 
     stop = threading.Event()    # set when any stage fails, so no stage waits forever
     errors = []
     stats = {"written": 0, "detections": 0, "bad": 0}
     start_time = time.time()
 
+    # helper methods 
     def put(q, item):
         while not stop.is_set():
             try:
@@ -351,6 +354,7 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
                 pass
         return END
 
+    # Reader Thread, Resize Video, place frame into read_queue
     def reader():
         try:
             count = 0
@@ -395,6 +399,7 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
             errors.append(exc)
             stop.set()
 
+    # Recieves frames from write_queue, applies detection overlay and sends them to FFmpeg to create an output video
     def writer():
         out = None
         try:
@@ -446,13 +451,15 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
     try:
         index = 0
         overlay = None    # drawing of the latest detections, reused between detections
+
+        # Performs YOLO predictions when necessary
         while True:
             item = get(read_queue)
             if item is END:
                 break
 
             if item is not REPEAT:
-                if index % frame_interval == 0:
+                if index % frame_interval == 0: # checks whether current frame should be analysed
                     result = predict(item)
                     overlay = make_overlay(result, *item.shape[:2])
                     stats["detections"] += 1
@@ -489,7 +496,7 @@ async def lifespan(app: FastAPI):
     inference_device()
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
-    predict(blank)
+    predict(blank) # predict nothing
     print(f"Warm-up done in {time.time() - start:.1f}s")
     yield
 

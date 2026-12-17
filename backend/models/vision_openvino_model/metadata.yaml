@@ -1,0 +1,29 @@
+description: Ultralytics YOLO26s model trained on /train/cache/dataset/data.yaml
+author: Ultralytics
+date: "2026-12-18T07:19:58.392301+08:00"
+version: "8.4.244"
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: detect
+head: Detect
+batch: 1
+imgsz:
+- 416
+- 416
+names:
+  0: L_cross
+  1: T_Cross
+  2: badminton_net
+  3: person
+  4: small_T_cross
+args:
+  data: null
+  batch: 1
+  fraction: 1.0
+  quantize: 16
+  nms: null
+  embed: null
+  dynamic: true
+channels: 3
+end2end: false
