@@ -2,6 +2,7 @@ import shutil
 import subprocess
 import threading
 import time
+import traceback
 import uuid
 from pathlib import Path
 
@@ -34,11 +35,12 @@ KEEP_RESULTS = True     # debugging: keep output files in RESULT_DIR (set False 
 
 app = FastAPI()
 
-# Must be the origin of your React dev server (NOT the backend's own port).
-# Vite = 5173, Create React App = 3000.
+# Development setting: allow the React dev server on ANY localhost port
+# (Vite moves to 5174 if 5173 is busy, and 127.0.0.1 differs from localhost).
+# Tighten this to your real site's origin for production.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -99,6 +101,19 @@ def home():
 
 @app.post("/analyze")
 def analyze_video(video: UploadFile = File(...)):
+    # An unhandled exception produces a 500 WITHOUT CORS headers, which the browser
+    # reports as a vague "Failed to fetch". Convert it to an HTTPException so the
+    # frontend can show the real message.
+    try:
+        return _analyze(video)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
+
+
+def _analyze(video: UploadFile):
 
     job_id = str(uuid.uuid4())
     input_path = UPLOAD_DIR / f"{job_id}_{Path(video.filename).name}"
