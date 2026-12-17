@@ -4,12 +4,21 @@ import { useFiles } from "./FileContent.jsx";
 // Must match HOST / PORT in the backend's config.py
 const API_URL = "http://localhost:8001";
 
+// Human-readable text for <video> element errors
+const MEDIA_ERRORS = {
+    1: "Video loading was aborted.",
+    2: "A network error stopped the video from loading.",
+    3: "The browser could not decode the video.",
+    4: "The browser does not support this video format.",
+};
+
 export default function Analysis() {
 
     const { files } = useFiles();
 
     const [loadingId, setLoadingId] = useState(null);
-    const [result, setResult] = useState(null);   // { url, name, truncated }
+    const [status, setStatus] = useState("");
+    const [result, setResult] = useState(null);   // { url, name, truncated, sizeMb }
     const [error, setError] = useState("");
 
     // Free the previous result's blob URL when it is replaced or we leave the page
@@ -27,20 +36,27 @@ export default function Analysis() {
         setLoadingId(item.id);
         setError("");
         setResult(null);
+        setStatus("Uploading and analysing. This can take a few minutes, please keep this page open.");
 
         try {
 
             const formData = new FormData();
             formData.append("video", item.file);   // must match `video` in main.py
 
+            console.log("[analysis] sending", item.file.name,
+                (item.file.size / 1e6).toFixed(1), "MB to", `${API_URL}/analyze`);
+
             const response = await fetch(`${API_URL}/analyze`, {
                 method: "POST",
                 body: formData
             });
 
+            console.log("[analysis] response received:", response.status,
+                "content-length:", response.headers.get("content-length"));
+
             if (!response.ok) {
                 // FastAPI sends { "detail": "..." } for HTTPException errors
-                let message = "Video analysis failed";
+                let message = `Video analysis failed (HTTP ${response.status})`;
 
                 try {
                     const body = await response.json();
@@ -54,24 +70,40 @@ export default function Analysis() {
                 throw new Error(message);
             }
 
+            setStatus("Analysis finished. Downloading the result...");
+
             const blob = await response.blob();
+
+            console.log("[analysis] blob downloaded:", blob.size, "bytes, type:", blob.type);
+
+            if (blob.size === 0) {
+                throw new Error("The server returned an empty video.");
+            }
+
             const baseName = item.file.name.replace(/\.[^.]+$/, "");
 
             setResult({
                 url: URL.createObjectURL(blob),
                 name: `${baseName}_annotated.mp4`,
-                truncated: response.headers.get("X-Truncated") === "true"
+                truncated: response.headers.get("X-Truncated") === "true",
+                sizeMb: (blob.size / 1e6).toFixed(1)
             });
+
+            setStatus("Done.");
 
         } catch (err) {
 
-            console.error(err);
+            console.error("[analysis] failed:", err);
+            setStatus("");
 
             // fetch() throws "Failed to fetch" when the server is unreachable,
-            // the port is wrong, or CORS blocks the response
+            // the port is wrong, CORS blocks the response, or the page was
+            // interrupted mid-download
             setError(
                 err.message === "Failed to fetch"
-                    ? "Could not reach the analysis server. Check that the backend is running and the port is correct."
+                    ? `The request to ${API_URL} failed before a usable response arrived. ` +
+                      `Check that the backend is running, look at the backend terminal for errors, ` +
+                      `and make sure this page's address (${window.location.origin}) is allowed by CORS in main.py.`
                     : err.message
             );
 
@@ -121,14 +153,9 @@ export default function Analysis() {
 
             )}
 
-            {loadingId !== null && (
-                <p>
-                    Analysing video. This can take a few minutes, please keep
-                    this page open.
-                </p>
-            )}
+            {status && <p>{status}</p>}
 
-            {error && <p>{error}</p>}
+            {error && <p style={{ color: "crimson" }}>{error}</p>}
 
             {result && (
 
@@ -146,11 +173,22 @@ export default function Analysis() {
                         src={result.url}
                         controls
                         width="640"
+                        onLoadedMetadata={(e) =>
+                            console.log("[analysis] video ready:",
+                                e.currentTarget.videoWidth, "x",
+                                e.currentTarget.videoHeight)
+                        }
+                        onError={(e) =>
+                            setError(
+                                MEDIA_ERRORS[e.currentTarget.error?.code] ||
+                                "The video could not be played."
+                            )
+                        }
                     />
 
                     <p>
                         <a href={result.url} download={result.name}>
-                            Download annotated video (.mp4)
+                            Download annotated video (.mp4, {result.sizeMb} MB)
                         </a>
                     </p>
 

@@ -32,6 +32,7 @@ ANALYSIS_FPS = 1        # frames per second of video that get a fresh detection
 MAX_BAD_READS = 30      # consecutive unreadable frames tolerated before giving up
 EOF_TOLERANCE = 0.98    # CAP_PROP_FRAME_COUNT is only an estimate
 KEEP_RESULTS = True     # debugging: keep output files in RESULT_DIR (set False later)
+MAX_OUTPUT_WIDTH = 1920 # shrink the browser version of large videos; None = keep original size
 
 app = FastAPI()
 
@@ -75,10 +76,17 @@ def to_browser_mp4(src: Path, dst: Path) -> Path:
               "which most browsers cannot play.")
         return src
 
+    if MAX_OUTPUT_WIDTH:
+        # Shrink big videos (never enlarge); keep both sides even, as H.264 requires
+        video_filter = f"scale='trunc(min({MAX_OUTPUT_WIDTH},iw)/2)*2':-2"
+    else:
+        video_filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+
+    print("Re-encoding for browser playback...")
     cmd = [
         ffmpeg, "-y", "-loglevel", "error",
         "-i", str(src),
-        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",   # H.264 needs even width/height
+        "-vf", video_filter,
         "-c:v", "libx264", "-preset", "veryfast",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         str(dst),
