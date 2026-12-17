@@ -13,14 +13,15 @@ model:
 video:
   output_format: mp4
   encoder: auto               # auto (Intel Quick Sync if it works, else libx264), libx264 or h264_qsv
+  decoder: auto               # auto (decode + downscale on the Intel GPU if it works, else OpenCV), qsv or opencv
   max_output_width: 1920      # shrink the final browser version if wider than this (pixels); null = keep size
 
 # Processing Configuration
 processing:
-  device: cpu                 # cpu, or xpu for the Intel GPU (use xpu only with an OpenVINO-exported model)
+  device: auto                # auto, cpu, xpu or xpu:1 (the GPU needs an OpenVINO-exported model)
   image_size: 416             # YOLO input size; smaller = faster, larger = more accurate
   max_detections: 100         # maximum detections per analysed frame
-  analysis_fps: 10             # fresh detections per second of video (frames in between reuse the last result)
+  analysis_fps: 30             # fresh detections per second of video (frames in between reuse the last result)
   downscale_short_side: 720   # shrink every frame so its shorter side is this many pixels (720 = "720p"); null = off
   max_bad_reads: 30           # consecutive unreadable frames tolerated before giving up
   eof_tolerance: 0.98         # frame count is only an estimate; reaching this fraction counts as the end

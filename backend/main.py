@@ -25,6 +25,7 @@ from config import (
     RESULT_DIR,
     CONFIDENCE,
     VIDEO_ENCODER,
+    VIDEO_DECODER,
     MAX_OUTPUT_WIDTH,
     DEVICE,
     IMG_SIZE,
@@ -50,6 +51,43 @@ model = YOLO(str(MODEL_PATH))
 inference_lock = threading.Lock()
 
 
+@lru_cache(maxsize=1)
+def inference_device():
+    """Choose where detection runs, and say so. Ultralytics only logs a warning and
+    carries on with the CPU if the GPU is missing, so check it here."""
+    if DEVICE != "auto" and not DEVICE.startswith("xpu"):
+        print(f"Detection: {DEVICE}")
+        return DEVICE
+
+    gpus = {}
+    if MODEL_PATH.is_dir():   # a folder means an OpenVINO export
+        import openvino
+        core = openvino.Core()
+        gpus = {d: core.get_property(d, "FULL_DEVICE_NAME")
+                for d in core.available_devices if d.startswith("GPU")}
+
+    if DEVICE == "auto":
+        if not gpus:
+            reason = ("OpenVINO sees no GPU" if MODEL_PATH.is_dir()
+                      else "run export_openvino.py to use the GPU")
+            print(f"Detection: CPU ({reason})")
+            return "cpu"
+        # With several GPUs, prefer a discrete card, then anything called Arc
+        name = max(gpus, key=lambda d: ("dGPU" in gpus[d], "Arc" in gpus[d]))
+    else:
+        index = DEVICE.partition(":")[2]
+        name = f"GPU.{index}" if index else "GPU"
+        if name == "GPU" and "GPU.0" in gpus:
+            name = "GPU.0"
+        if name not in gpus:
+            raise RuntimeError(f"device '{DEVICE}' needs an OpenVINO-exported model and a "
+                               f"visible Intel GPU. GPUs found: {gpus or 'none'}")
+
+    print(f"Detection: {name} ({gpus[name]})")
+    index = name.partition(".")[2]
+    return f"xpu:{index}" if index else "xpu"
+
+
 def predict(frame):
     with inference_lock:
         return model.predict(
@@ -57,7 +95,7 @@ def predict(frame):
             conf=CONFIDENCE,
             imgsz=IMG_SIZE,
             max_det=MAX_DET,
-            device=DEVICE,
+            device=inference_device(),
             verbose=False,
         )[0]
 
@@ -157,23 +195,98 @@ class FFmpegWriter:
         return None if code == 0 else (message or f"ffmpeg exited with code {code}")
 
 
+# ---------------------------------------------------------------- GPU decoding
+
+# Decode AND downscale on the Intel GPU, then copy only the small frame to the CPU
+GPU_DECODE_ARGS = ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
+GPU_DECODE_FILTER = "vpp_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"
+
+
+class GPUReader:
+    """Reads frames from ffmpeg, with the same read()/release() as cv2.VideoCapture.
+    Raises RuntimeError if the GPU cannot decode this particular file."""
+
+    def __init__(self, path: Path, width: int, height: int):
+        ffmpeg, _ = ffmpeg_setup()
+        self.width, self.height = width, height
+        cmd = [
+            ffmpeg, "-nostdin", "-loglevel", "error",
+            *GPU_DECODE_ARGS,
+            "-i", str(path), "-map", "0:v:0",
+            "-vf", GPU_DECODE_FILTER.format(w=width, h=height),
+            "-fps_mode", "passthrough",        # one output frame per source frame
+            "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+        ]
+        self.log = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.log)
+
+        self.first = self._next()              # proves the GPU path really works
+        if self.first is None:
+            self.proc.wait()
+            self.log.seek(0)
+            lines = self.log.read().decode(errors="replace").strip().splitlines()
+            self.release()
+            raise RuntimeError(lines[0] if lines else "no frames decoded")
+
+    def _next(self):
+        buffer = bytearray(self.width * self.height * 3)
+        if self.proc.stdout.readinto(buffer) < len(buffer):
+            return None
+        return np.frombuffer(buffer, np.uint8).reshape(self.height, self.width, 3)
+
+    def read(self):
+        if self.first is not None:
+            frame, self.first = self.first, None
+        else:
+            frame = self._next()
+        return frame is not None, frame
+
+    def release(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.proc.stdout.close()
+        self.log.close()
+
+
+def open_frame_source(path: Path, cap, width: int, height: int):
+    """GPU decoding if possible, otherwise the OpenCV capture that is already open."""
+    if VIDEO_DECODER == "opencv":
+        print("Decoding: CPU (OpenCV)")
+        return cap
+
+    try:
+        if cap.get(cv2.CAP_PROP_ORIENTATION_META):
+            raise RuntimeError("video has a rotation tag, which OpenCV handles")
+        w, h = target_size(width, height)
+        source = GPUReader(path, w - w % 2, h - h % 2)
+        print("Decoding: Intel GPU (QSV)")
+        return source
+    except RuntimeError as exc:
+        if VIDEO_DECODER == "qsv":
+            raise
+        print(f"Decoding: CPU (OpenCV) - GPU decode unavailable: {exc}")
+        return cap
+
+
 # ---------------------------------------------------------------- frames and boxes
 
-def downscale_frame(frame):
-    """Shrink a frame so its shorter side equals DOWNSCALE_SHORT_SIDE (720 -> "720p").
+def target_size(w, h):
+    """Size that makes the shorter side DOWNSCALE_SHORT_SIDE (720 -> "720p").
     Works for landscape and portrait video, never enlarges, keeps sizes even."""
-    if not DOWNSCALE_SHORT_SIDE:
-        return frame
+    if not DOWNSCALE_SHORT_SIDE or min(h, w) <= DOWNSCALE_SHORT_SIDE:
+        return w, h
 
+    scale = DOWNSCALE_SHORT_SIDE / min(h, w)
+    return (max(2, int(round(w * scale / 2)) * 2),
+            max(2, int(round(h * scale / 2)) * 2))
+
+
+def downscale_frame(frame):
     h, w = frame.shape[:2]
-    short_side = min(h, w)
-    if short_side <= DOWNSCALE_SHORT_SIDE:
+    size = target_size(w, h)
+    if size == (w, h):
         return frame
-
-    scale = DOWNSCALE_SHORT_SIDE / short_side
-    new_w = max(2, int(round(w * scale / 2)) * 2)
-    new_h = max(2, int(round(h * scale / 2)) * 2)
-    return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
 def make_overlay(result, height, width):
@@ -373,6 +486,7 @@ async def lifespan(app: FastAPI):
     # Warm up at startup so the first request doesn't pay the initialisation cost
     start = time.time()
     ffmpeg_setup()
+    inference_device()
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
     predict(blank)
@@ -422,6 +536,7 @@ def _analyze(video: UploadFile):
 
     start_time = time.time()
     cap = None
+    source = None
     succeeded = False
 
     try:
@@ -446,7 +561,8 @@ def _analyze(video: UploadFile):
 
         print(f"Frames: {total_frames} | FPS: {fps:.2f} | Size: {width}x{height}")
 
-        written = run_pipeline(cap, output_path, fps, total_frames)
+        source = open_frame_source(input_path, cap, width, height)
+        written = run_pipeline(source, output_path, fps, total_frames)
 
         if written == 0 or not output_path.exists() or output_path.stat().st_size < 1024:
             raise HTTPException(status_code=500,
@@ -458,6 +574,8 @@ def _analyze(video: UploadFile):
         succeeded = True
 
     finally:
+        if source is not None and source is not cap:
+            source.release()
         if cap is not None:
             cap.release()
         input_path.unlink(missing_ok=True)

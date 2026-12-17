@@ -22,11 +22,12 @@ CONFIDENCE = config["model"]["confidence"]
 # Video Configuration
 OUTPUT_FORMAT = config["video"]["output_format"]
 VIDEO_ENCODER = config["video"].get("encoder", "auto")
+VIDEO_DECODER = config["video"].get("decoder", "auto")
 MAX_OUTPUT_WIDTH = config["video"].get("max_output_width", 1920)   # null -> None -> keep size
 
 # Processing Configuration (every key is optional; defaults are used if missing)
 processing = config.get("processing") or {}
-DEVICE = processing.get("device", "cpu")
+DEVICE = str(processing.get("device", "auto")).lower().replace("intel:gpu", "xpu")
 IMG_SIZE = processing.get("image_size", 416)
 MAX_DET = processing.get("max_detections", 100)
 ANALYSIS_FPS = processing.get("analysis_fps", 1)
@@ -44,6 +45,8 @@ PORT = config["api"]["port"]
 # Basic validation, so a typo in config.yaml fails at startup with a clear message
 if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv"):
     raise ValueError("config.yaml: video.encoder must be auto, libx264 or h264_qsv")
+if VIDEO_DECODER not in ("auto", "qsv", "opencv"):
+    raise ValueError("config.yaml: video.decoder must be auto, qsv or opencv")
 if ANALYSIS_FPS <= 0:
     raise ValueError("config.yaml: processing.analysis_fps must be greater than 0")
 if DOWNSCALE_SHORT_SIDE is not None and DOWNSCALE_SHORT_SIDE <= 0:
