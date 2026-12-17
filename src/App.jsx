@@ -4,6 +4,7 @@ import "./App.css";
 function App() {
   // Store uploaded files
   const [files, setFiles] = useState([]);
+  const [isDragging, setIsDragging] = useState(false);
 
   // Keep track of files for preview cleanup
   const filesRef = useRef(files);
@@ -22,25 +23,43 @@ function App() {
   }, []);
 
   // Handle file selection
-  const handleFileUpload = (event) => {
-    const selectedFiles = Array.from(event.target.files);
 
-    const validFiles = selectedFiles.filter((file) => {
-      const extension = file.name.split(".").pop().toLowerCase();
-      return ["jpg", "jpeg", "png", "mp4"].includes(extension);
-    });
+  // Process selected or dropped files
+  const processFiles = (selectedFiles) => {
 
-    const newFiles = validFiles.map((file) => ({
+    const validFiles = Array.from(selectedFiles).filter(file => {
+      const extension = file.name.split('.').pop().toLowerCase()
+
+      return ['jpg', 'jpeg', 'png', 'mp4'].includes(extension)
+    })
+
+    const newFiles = validFiles.map(file => ({
       id: crypto.randomUUID(),
       file: file,
-      preview: URL.createObjectURL(file),
-    }));
+      preview: URL.createObjectURL(file)
+    }))
 
-    setFiles((previousFiles) => [...previousFiles, ...newFiles]);
+    setFiles(previousFiles => [...previousFiles, ...newFiles])
+  }
 
-    // Allow the same file to be selected again
-    event.target.value = "";
-  };
+  // Handle normal file selection
+  const handleFileUpload = (event) => {
+
+    processFiles(event.target.files)
+
+    event.target.value = ''
+  }
+
+  // Handle files dragged and dropped
+  const handleDrop = (event) => {
+
+    event.preventDefault()
+
+    setIsDragging(false)
+
+    processFiles(event.dataTransfer.files)
+  }
+
 
   // Remove an uploaded file
   const removeFile = (id) => {
@@ -75,17 +94,46 @@ function App() {
         </p>
 
         {/* Upload section */}
-        <section className="upload-section">
-          <div className="upload-icon">↑</div>
+        <section
+          className={`upload-section ${isDragging ? 'drag-active' : ''}`}
+
+          onDragEnter={(event) => {
+            event.preventDefault()
+            setIsDragging(true)
+          }}
+
+          onDragOver={(event) => {
+            event.preventDefault()
+            setIsDragging(true)
+          }}
+
+          onDragLeave={(event) => {
+            event.preventDefault()
+
+            if (!event.currentTarget.contains(event.relatedTarget)) {
+              setIsDragging(false)
+            }
+          }}
+
+          onDrop={handleDrop}
+        >
+
+          <div className="upload-icon">
+            ↑
+          </div>
 
           <h3>Upload your files</h3>
 
-          <p>Select your badminton images or videos from your computer.</p>
+          <p>
+            Drag and drop your badminton images or videos here.
+          </p>
 
+          {/* Browse Files button */}
           <label htmlFor="file-upload" className="upload-button">
             Browse Files
           </label>
 
+          {/* Hidden file input */}
           <input
             id="file-upload"
             type="file"
@@ -95,8 +143,12 @@ function App() {
             hidden
           />
 
-          <span className="file-types">Supported formats: JPG, PNG, MP4</span>
+          <span className="file-types">
+            Supported formats: JPG, PNG, MP4
+          </span>
+
         </section>
+
 
         {/* Preview section */}
         <section className="preview-section">

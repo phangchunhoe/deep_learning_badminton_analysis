@@ -2,7 +2,7 @@
   margin: 0;
   padding: 0;
   box-sizing: border-box;
-  
+
 }
 
 body {
@@ -17,6 +17,7 @@ body {
 
 /* Navigation bar */
 .navbar {
+  width: 100%;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -145,10 +146,14 @@ body {
 }
 
 .file-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   display: block;
-  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
-  margin-bottom: 10px;
+  margin-bottom: 14px;
 }
 
 .remove-button {
@@ -182,6 +187,26 @@ body {
   background: #94a3b8;
   cursor: not-allowed;
 }
+
+/* Drag and drop styling */
+
+.upload-section {
+  transition: background-color 0.2s ease,
+              border-color 0.2s ease,
+              transform 0.2s ease;
+}
+
+/* When files are dragged over the upload area */
+.upload-section.drag-active {
+  background-color: #eff6ff;
+  border: 2px dashed #1677c8;
+  transform: scale(1.01);
+}
+
+.upload-section.drag-active .upload-icon {
+  color: #105fa3;
+}
+
 
 /* Mobile responsiveness */
 @media (max-width: 600px) {
