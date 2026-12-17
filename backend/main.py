@@ -2,6 +2,7 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+import torch
 from ultralytics import YOLO
 
 import cv2
@@ -140,11 +141,19 @@ def analyze_video(video: UploadFile = File(...)):
                     frame,
                     conf=CONFIDENCE,
                     verbose=False,
-                    device="xpu:0"
+                    max_det = 100,
+                    imgsz = 416,
+                    device="cpu",
                 )
+
+                # torch.xpu.synchronize()
 
                 # Draw bounding boxes
                 annotated_frame = results[0].plot()
+
+                del results
+                # torch.xpu.empty_cache()
+
 
                 processed_frames += 1
 
@@ -167,7 +176,7 @@ def analyze_video(video: UploadFile = File(...)):
                 progress = (frame_count / total_frames) * 100
 
                 remaining_frames = total_frames - frame_count
-                
+
                 remaining_time = remaining_frames / processing_fps
 
                 print(
