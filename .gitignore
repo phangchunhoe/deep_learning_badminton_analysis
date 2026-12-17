@@ -25,5 +25,7 @@ dist-ssr
 
 # Pycaches
 /backend/__pycache__/
+
+# Upload files
 /backend/uploads/
 /backend/results/

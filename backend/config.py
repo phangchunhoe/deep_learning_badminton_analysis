@@ -21,7 +21,7 @@ CONFIDENCE = config["model"]["confidence"]
 
 # Video Configuration
 OUTPUT_FORMAT = config["video"]["output_format"]
-VIDEO_CODEC = config["video"]["codec"]
+VIDEO_ENCODER = config["video"].get("encoder", "auto")
 MAX_OUTPUT_WIDTH = config["video"].get("max_output_width", 1920)   # null -> None -> keep size
 
 # Processing Configuration (every key is optional; defaults are used if missing)
@@ -42,8 +42,8 @@ HOST = config["api"]["host"]
 PORT = config["api"]["port"]
 
 # Basic validation, so a typo in config.yaml fails at startup with a clear message
-if not isinstance(VIDEO_CODEC, str) or len(VIDEO_CODEC) != 4:
-    raise ValueError("config.yaml: video.codec must be a 4-character code such as 'mp4v'")
+if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv"):
+    raise ValueError("config.yaml: video.encoder must be auto, libx264 or h264_qsv")
 if ANALYSIS_FPS <= 0:
     raise ValueError("config.yaml: processing.analysis_fps must be greater than 0")
 if DOWNSCALE_SHORT_SIDE is not None and DOWNSCALE_SHORT_SIDE <= 0:
