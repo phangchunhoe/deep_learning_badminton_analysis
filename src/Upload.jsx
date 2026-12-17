@@ -1,7 +1,11 @@
 import { useState, useEffect, useRef } from "react";
-import "./App.css";
+import "./Upload.css";
+import { useNavigate } from "react-router-dom";
 
-function App() {
+export default function Upload() {
+  // Enabling Navigation to the next page
+  const navigate = useNavigate();
+
   // Store uploaded files
   const [files, setFiles] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
@@ -74,7 +78,7 @@ function App() {
 
   // Placeholder for future YOLOv26 integration
   const handleAnalysis = () => {
-    alert("Your files are ready for analysis!");
+    navigate("/analysis");
   };
 
   return (
@@ -208,4 +212,3 @@ function App() {
   );
 }
 
-export default App;
