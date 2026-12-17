@@ -19,20 +19,21 @@ from config import (
     UPLOAD_DIR,
     RESULT_DIR,
     CONFIDENCE,
+    VIDEO_CODEC,
+    MAX_OUTPUT_WIDTH,
+    DEVICE,
+    IMG_SIZE,
+    MAX_DET,
+    ANALYSIS_FPS,
+    DOWNSCALE_SHORT_SIDE,
+    MAX_BAD_READS,
+    EOF_TOLERANCE,
+    KEEP_RESULTS,
     HOST,
     PORT,
 )
 
-# ---------------------------------------------------------------------------
-# Settings
-# ---------------------------------------------------------------------------
-DEVICE = "cpu"          # see notes on OpenVINO ("intel:gpu") for Arc GPUs
-IMG_SIZE = 416
-ANALYSIS_FPS = 1        # frames per second of video that get a fresh detection
-MAX_BAD_READS = 30      # consecutive unreadable frames tolerated before giving up
-EOF_TOLERANCE = 0.98    # CAP_PROP_FRAME_COUNT is only an estimate
-KEEP_RESULTS = True     # debugging: keep output files in RESULT_DIR (set False later)
-MAX_OUTPUT_WIDTH = 1920 # shrink the browser version of large videos; None = keep original size
+# All tunable settings live in config.yaml (loaded by config.py).
 
 app = FastAPI()
 
@@ -52,6 +53,23 @@ app.add_middleware(
 # same predictor at the same time (YOLO predictors are not thread-safe).
 model = YOLO(str(MODEL_PATH))
 inference_lock = threading.Lock()
+
+
+def downscale_frame(frame):
+    """Shrink a frame so its shorter side equals DOWNSCALE_SHORT_SIDE (720 -> "720p").
+    Works for landscape and portrait video, never enlarges, keeps sizes even."""
+    if not DOWNSCALE_SHORT_SIDE:
+        return frame
+
+    h, w = frame.shape[:2]
+    short_side = min(h, w)
+    if short_side <= DOWNSCALE_SHORT_SIDE:
+        return frame
+
+    scale = DOWNSCALE_SHORT_SIDE / short_side
+    new_w = max(2, int(round(w * scale / 2)) * 2)
+    new_h = max(2, int(round(h * scale / 2)) * 2)
+    return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
 
 def find_ffmpeg():
@@ -195,17 +213,18 @@ def _analyze(video: UploadFile):
 
             bad_streak = 0
 
+            # Downscale BEFORE detection, drawing and writing: everything after
+            # this point works on the smaller frame.
+            frame = downscale_frame(frame)
+
             if writer is None:
-                # Use the real decoded frame size. CAP_PROP_FRAME_WIDTH/HEIGHT can
-                # disagree with it (e.g. rotated phone videos), and OpenCV silently
-                # writes nothing when the sizes don't match.
+                # Use the real (downscaled) frame size. OpenCV silently writes
+                # nothing when the writer size and the frame size don't match.
                 frame_h, frame_w = frame.shape[:2]
-                if (frame_w, frame_h) != (width, height):
-                    print(f"NOTE: metadata says {width}x{height} but frames are "
-                          f"{frame_w}x{frame_h}; using the frame size.")
+                print(f"Processing at {frame_w}x{frame_h} (source is {width}x{height})")
                 writer = cv2.VideoWriter(
                     str(raw_path),
-                    cv2.VideoWriter_fourcc(*"mp4v"),
+                    cv2.VideoWriter_fourcc(*VIDEO_CODEC),
                     fps,
                     (frame_w, frame_h),
                 )
@@ -219,7 +238,7 @@ def _analyze(video: UploadFile):
                         frame,
                         conf=CONFIDENCE,
                         imgsz=IMG_SIZE,
-                        max_det=100,
+                        max_det=MAX_DET,
                         device=DEVICE,
                         verbose=False,
                     )

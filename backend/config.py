@@ -1,4 +1,3 @@
-
 import yaml
 from pathlib import Path
 
@@ -23,10 +22,36 @@ CONFIDENCE = config["model"]["confidence"]
 # Video Configuration
 OUTPUT_FORMAT = config["video"]["output_format"]
 VIDEO_CODEC = config["video"]["codec"]
+MAX_OUTPUT_WIDTH = config["video"].get("max_output_width", 1920)   # null -> None -> keep size
+
+# Processing Configuration (every key is optional; defaults are used if missing)
+processing = config.get("processing") or {}
+DEVICE = processing.get("device", "cpu")
+IMG_SIZE = processing.get("image_size", 416)
+MAX_DET = processing.get("max_detections", 100)
+ANALYSIS_FPS = processing.get("analysis_fps", 1)
+DOWNSCALE_SHORT_SIDE = processing.get("downscale_short_side", 720)   # null -> None -> off
+MAX_BAD_READS = processing.get("max_bad_reads", 30)
+EOF_TOLERANCE = processing.get("eof_tolerance", 0.98)
+
+# Debugging
+KEEP_RESULTS = (config.get("debug") or {}).get("keep_results", False)
 
 # API Configuration
 HOST = config["api"]["host"]
 PORT = config["api"]["port"]
+
+# Basic validation, so a typo in config.yaml fails at startup with a clear message
+if not isinstance(VIDEO_CODEC, str) or len(VIDEO_CODEC) != 4:
+    raise ValueError("config.yaml: video.codec must be a 4-character code such as 'mp4v'")
+if ANALYSIS_FPS <= 0:
+    raise ValueError("config.yaml: processing.analysis_fps must be greater than 0")
+if DOWNSCALE_SHORT_SIDE is not None and DOWNSCALE_SHORT_SIDE <= 0:
+    raise ValueError("config.yaml: processing.downscale_short_side must be positive or null")
+if MAX_OUTPUT_WIDTH is not None and MAX_OUTPUT_WIDTH <= 0:
+    raise ValueError("config.yaml: video.max_output_width must be positive or null")
+if not 0 < EOF_TOLERANCE <= 1:
+    raise ValueError("config.yaml: processing.eof_tolerance must be between 0 and 1")
 
 # Create directories if they don't exist
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
