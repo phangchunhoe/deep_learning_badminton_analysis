@@ -1,29 +1,80 @@
-# React + Vite
+# Deep Learning Model for Badminton 
+(this is written by hand lol)
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+## How to Run:
+Open 2 Terminals. 
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
-
-### Note: 
-- In `package.json` in the root directory, 
-```
-    "scripts": {
-        "dev": "npm --prefix frontend run dev" 
-    }
+### Frontend: 
+On the first terminal, run: 
+``` bash
+npm run dev
 ```
 
-this is added to run frontend `npm run dev` commands from the root directory 
+### Backend: 
+On second terminal, run: 
+``` bash
+npm run backend
+```
+These commands have been configured in the `package.json` in the root directory. 
+
+## Note:
+### Frontend:
+The frontend is created by vite (`npm create vite`, with project configuration set as React solely)
+
+### Backend:
+
+The backend contains the YOLOv26 vision file (`backend/models/vision.pt`). 
+
+It is configured the following technologies:
+
+- Uvicorn (Web Server, listens to network port)
+- FastAPI (Web Framework, to define API routes)
+- OpenVino (to better utilise Intel GPUs)
+
+---
+
+## When importing a new `model.pt` file, remember to:
+``` bash
+py .\backend\export_openvino.py
+```
+
+## Debugging:
+
+### Check vision model:
+```
+py .\backend\debug\debug.py
+```
+
+## Parameters Configuration:
+One can finetune the configuration in the `backend/config.yaml` file to finetune the params shown here:
+
+``` yaml
+...
+model:
+  filename: vision.pt
+  confidence: 0.25
+...
+processing:
+  device: auto                # auto, cpu, xpu or xpu:1 (the GPU needs an OpenVINO-exported model)
+  image_size: 416             # YOLO input size; smaller = faster, larger = more accurate
+  max_detections: 100         # maximum detections per analysed frame
+  analysis_fps: 10             # fresh detections per second of video (frames in between reuse the last result)
+  downscale_short_side: 720   # shrink every frame so its shorter side is this many pixels (720 = "720p"); null = off
+  max_bad_reads: 30           # consecutive unreadable frames tolerated before giving up
+  eof_tolerance: 0.98         # frame count is only an estimate; reaching this fraction counts as the end
+
+# Debugging
+debug:
+  keep_results: true          # keep finished videos in the results folder (set false to delete after sending)
+
+# API Configuration
+api:
+  host: 127.0.0.1
+  port: 8001
+```
+
+# Theory (about the technologies used):
+
 
 ## How video analysis was made faster
 
