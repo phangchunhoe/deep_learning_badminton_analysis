@@ -106,6 +106,13 @@ def _analyse(video: UploadFile):
           f"{cal['frames_used']}/{cal['frames_tried']} frames, "
           f"spread {cal['spread_px']:.1f}px, static={cal['camera_static']}")
     print(f"Analysis finished in {time.time() - start_time:.1f}s")
+
+    # To print out the output
+    out = RESULT_DIR / f"{input_path.stem}_analysis.json"
+    out.write_text(json.dump(result))
+    print("JSON file has been outputted! ")
+    ###
+    
     return result
 
 
