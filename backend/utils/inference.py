@@ -19,40 +19,37 @@ END = None                  # no more frames
 
 
 def run_inference(cap, fps: float, total_frames: int, analyzer):
-    """Feed the analysed frames of the video to `analyzer` (batch_size / start / analyze).
-
-    `analyzer.analyze(frames, indices)` gets up to `analyzer.batch_size` frames and their
-    frame numbers within the video. Returns the number of source frames that were read."""
-    frame_interval = max(1, round(fps / ANALYSIS_FPS))      # same rule as pipeline.run_pipeline
+    frame_interval = max(1, round(fps / ANALYSIS_FPS))
     total_analysed = (total_frames + frame_interval - 1) // frame_interval
     analyzer.start(fps, frame_interval)
 
     read_queue = queue.Queue(maxsize=QUEUE_SIZE)
-    stop = threading.Event()        # set when a stage fails, so nothing waits forever
+    post_queue = queue.Queue(maxsize=2)         # small: each item is a whole batch of frames
+    stop = threading.Event()
     errors = []
     stats = {"read": 0, "bad": 0, "analysed": 0, "last_print": 0.0}
     start_time = time.time()
 
-    def put(item):
+    def put(q, item):
         while not stop.is_set():
             try:
-                read_queue.put(item, timeout=0.1)
+                q.put(item, timeout=0.1)
                 return True
             except queue.Full:
                 pass
         return False
 
-    def get():
+    def get(q):
         while not stop.is_set():
             try:
-                return read_queue.get(timeout=0.1)
+                return q.get(timeout=0.1)
             except queue.Empty:
                 pass
         return END
 
     def reader():
         try:
-            count = 0               # source frames consumed so far (= index of the next frame)
+            count = 0
             bad_streak = 0
             have_frame = False
             size = None
@@ -61,12 +58,10 @@ def run_inference(cap, fps: float, total_frames: int, analyzer):
                 if wanted:
                     ret, frame = cap.read()
                 else:
-                    # Skip: decode without converting. A GPU reader has no grab(), so read it.
                     ret = cap.grab() if hasattr(cap, "grab") else cap.read()[0]
                     frame = None
 
                 if not ret:
-                    # False both at the true end of the video AND on a bad packet
                     if count >= total_frames * EOF_TOLERANCE:
                         break
                     bad_streak += 1
@@ -74,7 +69,7 @@ def run_inference(cap, fps: float, total_frames: int, analyzer):
                         print(f"ERROR: decoder gave up at frame {count}/{total_frames}. "
                               f"The input video is probably damaged at this point.")
                         break
-                    stats["bad"] += 1       # keep the numbering, just skip this frame
+                    stats["bad"] += 1
                     count += 1
                     continue
 
@@ -87,58 +82,78 @@ def run_inference(cap, fps: float, total_frames: int, analyzer):
                         print(f"Processing at {size[1]}x{size[0]}")
                     elif item.shape[:2] != size:
                         item = cv2.resize(item, (size[1], size[0]))
-                    if not put((count, item)):
+                    if not put(read_queue, (count, item)):
                         return
                 count += 1
 
             stats["read"] = count
-            put(END)
+            put(read_queue, END)
         except Exception as exc:
             errors.append(exc)
             stop.set()
 
-    thread = threading.Thread(target=reader, daemon=True)
-    thread.start()
+    def post():
+        """CPU stage (tracking, camera motion, court lock). Runs while the GPU detects the next batch."""
+        try:
+            while True:
+                item = get(post_queue)
+                if item is END:
+                    break
+                frames, indices, detections = item
+                analyzer.process(frames, indices, detections)
+                stats["analysed"] += len(frames)
+
+                now = time.time()
+                if now - stats["last_print"] >= 1.0 or stats["analysed"] >= total_analysed:
+                    stats["last_print"] = now
+                    elapsed = max(now - start_time, 1e-6)
+                    speed = stats["analysed"] / elapsed
+                    remaining = max(total_analysed - stats["analysed"], 0) / speed
+                    print(f"Progress: {min(stats['analysed'] / total_analysed, 1) * 100:.1f}% | "
+                          f"Analysed frames: {stats['analysed']}/{total_analysed} | "
+                          f"Speed: {speed:.1f} analysed FPS | "
+                          f"Elapsed: {elapsed:.0f}s | Remaining: {remaining:.0f}s")
+        except Exception as exc:
+            errors.append(exc)
+            stop.set()
+
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    post_thread = threading.Thread(target=post, daemon=True)
+    reader_thread.start()
+    post_thread.start()
 
     batch, batch_idx = [], []
 
     def flush():
+        """Detect the collected batch (GPU) and hand it to the CPU stage."""
         if not batch:
-            return
-        analyzer.analyze(list(batch), list(batch_idx))
-        stats["analysed"] += len(batch)
+            return True
+        detections = analyzer.detect(list(batch))
+        ok = put(post_queue, (list(batch), list(batch_idx), detections))
         batch.clear()
         batch_idx.clear()
-
-        now = time.time()
-        if now - stats["last_print"] >= 1.0 or stats["analysed"] >= total_analysed:
-            stats["last_print"] = now
-            elapsed = max(now - start_time, 1e-6)
-            speed = stats["analysed"] / elapsed
-            remaining = max(total_analysed - stats["analysed"], 0) / speed
-            print(f"Progress: {min(stats['analysed'] / total_analysed, 1) * 100:.1f}% | "
-                  f"Analysed frames: {stats['analysed']}/{total_analysed} | "
-                  f"Speed: {speed:.1f} analysed FPS | "
-                  f"Elapsed: {elapsed:.0f}s | Remaining: {remaining:.0f}s")
+        return ok
 
     finished = False
     try:
         while True:
-            item = get()
+            item = get(read_queue)
             if item is END:
                 break
             index, frame = item
             batch.append(frame)
             batch_idx.append(index)
-            if len(batch) >= analyzer.batch_size:
-                flush()
+            if len(batch) >= analyzer.batch_size and not flush():
+                break
         if not stop.is_set():
-            flush()                 # the last, possibly smaller, batch
+            flush()                         # the last, possibly smaller, batch
+            put(post_queue, END)
         finished = True
     finally:
         if not finished:
-            stop.set()              # detection failed: release the reader
-        thread.join()
+            stop.set()                      # detection failed: release the other stages
+        reader_thread.join()
+        post_thread.join()
 
     if errors:
         raise errors[0]

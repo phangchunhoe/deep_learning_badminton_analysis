@@ -169,8 +169,11 @@ class Analyzer:
         picks = np.linspace(0.02, 0.98, cfg.CALIB_FRAMES) * (analysed - 1)
         self._calib_frames = {int(round(p)) * self.frame_interval for p in picks}
 
-    def analyze(self, frames, indices):
-        results = predict_frames(frames)        # ONE batched vision.pt call
+    def detect(self, frames):
+        return predict_frames(frames)           # ONE batched vision.pt call (GPU)
+
+    def process(self, frames, indices, results):
+        # the old analyze() body, minus its first line (results = predict_frames(frames))
         for frame, index, result in zip(frames, indices, results):
             if self._frame_shape is None:
                 self._frame_shape = frame.shape

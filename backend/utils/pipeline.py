@@ -23,12 +23,18 @@ class DetectionAnalyzer:
     """The analyzer used by /analyze: draws the vision.pt detections.
 
     The pipeline only needs three things from an analyzer, so any object that has them can
-    be plugged in (the pose-estimation page uses utils.pose_analyzer.PoseAnalyzer):
+    be plugged in (utils.render.ReplayAnalyzer is another one):
 
         batch_size                   how many frames to collect before each analyze() call
         start(fps, frame_interval)   called once before the first frame
-        analyze(frames, indices)     returns one overlay per frame (see frames.make_overlay);
+        analyze(frames, indices)     returns one overlay per frame (see frames.make_overlay),
+                                     or None for a frame that was already drawn on in place;
                                      indices are the frame numbers within the video
+
+    Optional:
+        every_frame = True           call analyze() for EVERY frame, not just every
+                                     frame_interval-th one (used when drawing is cheap and
+                                     must follow every frame, like the court in an export)
     """
 
     def __init__(self):
@@ -56,9 +62,11 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int, analyzer
     Returns the number of frames written."""
     analyzer = analyzer or DetectionAnalyzer()
     detect_batch = analyzer.batch_size
+    every_frame = getattr(analyzer, "every_frame", False)
 
     frame_interval = max(1, round(fps / ANALYSIS_FPS))
-    total_detections = (total_frames + frame_interval - 1) // frame_interval
+    total_detections = (total_frames if every_frame
+                        else (total_frames + frame_interval - 1) // frame_interval)
     progress_every = max(1, int(fps))
     analyzer.start(fps, frame_interval)
 
@@ -226,7 +234,8 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int, analyzer
             if item is REPEAT:
                 entry = REPEAT
             else:
-                needs_detection = index % frame_interval == 0   # should this frame be analysed?
+                # should this frame be analysed? (every_frame: yes, always)
+                needs_detection = every_frame or index % frame_interval == 0
                 entry = [item, needs_detection]
                 if needs_detection:
                     to_detect.append(item)
