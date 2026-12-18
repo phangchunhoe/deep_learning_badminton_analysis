@@ -19,21 +19,48 @@ REPEAT = "repeat"           # "write the previous frame again" (used for unreada
 END = None                  # no more frames
 
 
-def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
+class DetectionAnalyzer:
+    """The analyzer used by /analyze: draws the vision.pt detections.
+
+    The pipeline only needs three things from an analyzer, so any object that has them can
+    be plugged in (the pose-estimation page uses utils.pose_analyzer.PoseAnalyzer):
+
+        batch_size                   how many frames to collect before each analyze() call
+        start(fps, frame_interval)   called once before the first frame
+        analyze(frames, indices)     returns one overlay per frame (see frames.make_overlay);
+                                     indices are the frame numbers within the video
+    """
+
+    def __init__(self):
+        self.batch_size = batch_size
+
+    def start(self, fps, frame_interval):
+        pass
+
+    def analyze(self, frames, indices):
+        height, width = frames[0].shape[:2]
+        return [make_overlay(result, height, width) for result in predict_frames(frames)]
+
+
+def run_pipeline(cap, output_path: Path, fps: float, total_frames: int, analyzer=None):
     """Three stages that run at the same time, joined by small queues:
 
         reader thread -> [queue] -> detection (this thread) -> [queue] -> writer thread
         (uses multithreading)
 
-    On an NVIDIA GPU the detection stage collects `batch_size` frames to analyse and
+    On an NVIDIA GPU the detection stage collects `analyzer.batch_size` frames to analyse and
     detects on them in ONE call; frames after the first waiting one are held back (in
     order) until the batch is done. With batch_size 1 (Intel / CPU) every frame is
     passed on immediately, as before.
 
     Returns the number of frames written."""
+    analyzer = analyzer or DetectionAnalyzer()
+    detect_batch = analyzer.batch_size
+
     frame_interval = max(1, round(fps / ANALYSIS_FPS))
     total_detections = (total_frames + frame_interval - 1) // frame_interval
     progress_every = max(1, int(fps))
+    analyzer.start(fps, frame_interval)
 
     # Prepare several frames in advance
     read_queue = queue.Queue(maxsize=QUEUE_SIZE) # retrieve prepared frames
@@ -154,24 +181,24 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
     for thread in threads:
         thread.start()
 
-    overlay = None    # drawing of the latest detections, reused between detections
-    pending = []      # items waiting for a detection batch, kept in order: REPEAT or [frame, needs_detection]
-    to_detect = []    # the frames of the current batch that need detection
+    overlay = None      # drawing of the latest detections, reused between detections
+    pending = []        # items waiting for a detection batch, kept in order: REPEAT or [frame, needs_detection]
+    to_detect = []      # the frames of the current batch that need detection
+    to_detect_idx = []  # their frame numbers within the video
 
     def flush():
-        """Detect on the collected batch in ONE call, then pass the waiting items on in order.
+        """Analyse the collected batch in ONE call, then pass the waiting items on in order.
         Returns False if the pipeline was stopped."""
         nonlocal overlay
         overlays = iter(())
         if to_detect:
-            height, width = to_detect[0].shape[:2]
-            results = predict_frames(to_detect)
-            overlays = iter([make_overlay(result, height, width) for result in results])
-            stats["detections"] += len(results)
+            overlays = iter(analyzer.analyze(list(to_detect), list(to_detect_idx)))
+            stats["detections"] += len(to_detect)
 
         released = list(pending)
         pending.clear()
         to_detect.clear()
+        to_detect_idx.clear()
 
         for entry in released:
             if entry is REPEAT:
@@ -190,7 +217,7 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
         index = 0
         ok = True
 
-        # Performs YOLO predictions when necessary
+        # Performs the analysis (YOLO predictions) when necessary
         while True:
             item = get(read_queue)
             if item is END:
@@ -203,12 +230,13 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
                 entry = [item, needs_detection]
                 if needs_detection:
                     to_detect.append(item)
+                    to_detect_idx.append(index)
             index += 1
 
             if to_detect:
                 # A detection is still waiting: keep everything behind it in order
                 pending.append(entry)
-                if len(to_detect) >= batch_size or len(pending) >= MAX_PENDING_FRAMES:
+                if len(to_detect) >= detect_batch or len(pending) >= MAX_PENDING_FRAMES:
                     ok = flush()
             else:
                 # Nothing is waiting: pass the frame straight on with the latest detections

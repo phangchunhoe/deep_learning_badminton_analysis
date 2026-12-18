@@ -7,6 +7,7 @@ All tunable settings live in config.yaml (loaded by config.py). The heavy liftin
     decoding.py      optional GPU video decoding
     frames.py        resizing and detection overlays
     pipeline.py      reader -> detection -> writer pipeline
+    pose_routes.py   /pose_estimation endpoints (court calibration + player tracking)
 """
 
 import shutil
@@ -37,7 +38,8 @@ from config import (
 from utils.decoding import open_frame_source
 from utils.ffmpeg_utils import ffmpeg_setup
 from utils.pipeline import run_pipeline
-
+from utils.pose_analyzer import load_pose_model
+from utils.pose_routes import router as pose_router
 
 
 @asynccontextmanager
@@ -49,6 +51,12 @@ async def lifespan(app: FastAPI):
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
     predict_frames([blank] * batch_size)   # predict nothing, but warm up the real batch shape
+    try:
+        load_pose_model()                  # also downloads the pose weights on first run
+    except Exception as exc:
+        # Don't stop /analyze from working just because the pose model is unavailable
+        print(f"WARNING: pose model could not be loaded at startup "
+              f"({type(exc).__name__}: {exc}). /pose_estimation will retry on first use.")
     print(f"Warm-up done in {time.time() - start:.1f}s")
     yield
 
@@ -66,6 +74,10 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Truncated"],
 )
+
+# /pose_estimation (POST) and /pose_estimation/{job_id}/video (GET).
+# Without this line those URLs do not exist, which is the 404 you saw.
+app.include_router(pose_router)
 
 
 @app.get("/")

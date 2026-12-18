@@ -1,5 +1,5 @@
 # utils/frames.py
-"""Frame resizing and the cached detection-overlay drawing."""
+"""Frame resizing and the cached overlay drawing."""
 
 import cv2
 import numpy as np
@@ -26,14 +26,15 @@ def downscale_frame(frame):
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
-def make_overlay(result, height, width):
-    """Render a detection result ONCE into a reusable transparent layer.
+def make_overlay_from_drawer(draw, height, width):
+    """Render anything into a reusable transparent layer.
 
-    Drawing on a black and on a white canvas reveals both the colour and the
-    opacity of every drawn pixel, so this works for boxes, labels, masks and
-    keypoints alike. Only the drawn pixels are stored."""
-    black = result.plot(img=np.zeros((height, width, 3), np.uint8))
-    white = result.plot(img=np.full((height, width, 3), 255, np.uint8))
+    `draw(img)` must draw onto the BGR image it is given and return it. It is called on a
+    black and on a white canvas, which reveals both the colour and the opacity of every
+    drawn pixel, so this works for boxes, labels, lines, skeletons and filled shapes alike.
+    Only the drawn pixels are stored."""
+    black = draw(np.zeros((height, width, 3), np.uint8))
+    white = draw(np.full((height, width, 3), 255, np.uint8))
 
     # How much of the original video shows through: 255 = untouched, 0 = covered
     keep = cv2.subtract(white, black).reshape(-1, 3)
@@ -42,6 +43,11 @@ def make_overlay(result, height, width):
     return (drawn,
             keep[drawn].astype(np.uint16),
             black.reshape(-1, 3)[drawn].astype(np.uint16))
+
+
+def make_overlay(result, height, width):
+    """Overlay of one YOLO detection result (boxes and labels)."""
+    return make_overlay_from_drawer(lambda img: result.plot(img=img), height, width)
 
 
 def apply_overlay(frame, overlay):

@@ -80,6 +80,11 @@ export default function Upload() {
         navigate("/analysis");
     };
 
+    // Navigate to court position estimation page
+    const handlePoseEstimation = () => {
+        navigate("/pose_estimation");
+    };
+
     return (
         <div className="app">
 
@@ -213,6 +218,14 @@ export default function Upload() {
                     disabled={files.length === 0}
                 >
                     Start Analysis →
+                </button>
+
+                <button
+                    className="analyse-button"
+                    onClick={handlePoseEstimation}
+                    disabled={files.length === 0}
+                >
+                    Estimate Court Positions →
                 </button>
 
             </main>

@@ -1,16 +1,8 @@
 import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import { useFiles } from "./FileContent.jsx";
+import { API_URL, MEDIA_ERRORS } from "./api.js";
 
-// Must match HOST / PORT in the backend's config.py
-const API_URL = "http://localhost:8001";
-
-// Human-readable text for <video> element errors
-const MEDIA_ERRORS = {
-    1: "Video loading was aborted.",
-    2: "A network error stopped the video from loading.",
-    3: "The browser could not decode the video.",
-    4: "The browser does not support this video format.",
-};
 
 export default function Analysis() {
 
@@ -121,7 +113,8 @@ export default function Analysis() {
 
     return (
         <div>
-
+            <p><Link to="/">Back to uploads</Link>{" | "}<Link to="/pose_estimation">Court position estimation</Link></p>
+            
             <h1>Badminton Analysis</h1>
 
             <h3>Uploaded Videos</h3>
