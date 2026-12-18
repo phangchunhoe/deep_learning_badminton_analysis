@@ -13,6 +13,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import uvicorn
+import torch
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -37,6 +38,7 @@ from config import (
     KEEP_RESULTS,
     HOST,
     PORT,
+    OPENVINO_MODEL_PATH
 )
 
 # All tunable settings live in config.yaml (loaded by config.py).
@@ -45,10 +47,90 @@ QUEUE_SIZE = 8        # frames buffered between stages (limits memory use)
 REPEAT = "repeat"     # "write the previous frame again" (used for unreadable frames)
 END = None            # no more frames
 
+# Selecting whether to use intel GPU or Nvidia GPU. 
+# If Intel -> openvino
+# If Nvidia -> .pt 
+def intel_gpus():
+    """{'GPU.0': 'Intel(R) Arc(TM) ... (dGPU)', ...}; empty if OpenVINO is missing or sees none."""
+    try:
+        import openvino
+    except ImportError:
+        return {}
+    core = openvino.Core()
+    return {d: core.get_property(d, "FULL_DEVICE_NAME")
+            for d in core.available_devices if d.startswith("GPU")}
+
+
+@lru_cache(maxsize=1)
+def select_backend():
+    """Detect the hardware first, then pick the model format that suits it.
+    Returns (model_path, device). Priority: NVIDIA (CUDA) > Intel GPU (OpenVINO) > CPU."""
+
+    # An explicit non-Intel device in config.yaml wins (cpu, cuda:0, ...)
+    if DEVICE != "auto" and not DEVICE.startswith("xpu"):
+        print(f"Detection: {DEVICE}")
+        return MODEL_PATH, DEVICE
+
+    # 1. NVIDIA
+    if DEVICE == "auto":
+        if torch.cuda.is_available():
+            print(f"Detection: NVIDIA {torch.cuda.get_device_name(0)} (CUDA)")
+            return MODEL_PATH, "cuda:0"
+        if shutil.which("nvidia-smi"):
+            print("WARNING: NVIDIA GPU found, but this PyTorch build has no CUDA support. "
+                  "Install the CUDA build of torch to use it.")
+
+    # 2. Intel GPU
+    gpus = intel_gpus()
+    if DEVICE == "auto":
+        if not gpus:
+            print("Detection: CPU (no NVIDIA or Intel GPU found)")
+            return MODEL_PATH, "cpu"
+        # With several Intel GPUs, prefer a discrete card, then anything called Arc
+        name = max(gpus, key=lambda d: ("dGPU" in gpus[d], "Arc" in gpus[d]))
+    else:
+        index = DEVICE.partition(":")[2]
+        name = f"GPU.{index}" if index else "GPU"
+        if name == "GPU" and "GPU.0" in gpus:
+            name = "GPU.0"
+        if name not in gpus:
+            raise RuntimeError(f"device '{DEVICE}' needs a visible Intel GPU. "
+                               f"GPUs found: {gpus or 'none'}")
+
+    if not OPENVINO_MODEL_PATH.is_dir():
+        if DEVICE == "auto":
+            print(f"Detection: CPU (Intel GPU found, but '{OPENVINO_MODEL_PATH.name}' is "
+                  f"missing - run export_openvino.py)")
+            return MODEL_PATH, "cpu"
+        raise RuntimeError(f"'{OPENVINO_MODEL_PATH}' not found - run export_openvino.py")
+
+    print(f"Detection: Intel {name} ({gpus[name]})")
+    index = name.partition(".")[2]
+    return OPENVINO_MODEL_PATH, (f"xpu:{index}" if index else "xpu")
+
+
+# Load the trained model once, in the format that matches the hardware. The lock
+# stops two requests from using the same predictor at the same time.
+model_file, run_device = select_backend()
+model = YOLO(str(model_file))
+use_half = run_device.startswith("cuda")      # FP16 on NVIDIA; OpenVINO manages its own precision
+
 # Load the trained model once. The lock stops two requests from using the
 # same predictor at the same time (YOLO predictors are not thread-safe).
-model = YOLO(str(MODEL_PATH))
 inference_lock = threading.Lock()
+
+
+def predict(frame):
+    with inference_lock:
+        return model.predict(
+            frame,
+            conf=CONFIDENCE,
+            imgsz=IMG_SIZE,
+            max_det=MAX_DET,
+            device=run_device,
+            half=use_half,
+            verbose=False,
+        )[0]
 
 
 @lru_cache(maxsize=1)
@@ -88,16 +170,6 @@ def inference_device():
     return f"xpu:{index}" if index else "xpu"
 
 
-def predict(frame):
-    with inference_lock:
-        return model.predict(
-            frame,
-            conf=CONFIDENCE,
-            imgsz=IMG_SIZE,
-            max_det=MAX_DET,
-            device=inference_device(),
-            verbose=False,
-        )[0]
 
 
 # ---------------------------------------------------------------- ffmpeg
@@ -114,13 +186,14 @@ def find_ffmpeg():
     except ImportError:
         return None
 
-
+# Includes intel CPU, GPU and NVIDIAs GPUs
 ENCODER_ARGS = {
     "libx264": ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
     "h264_qsv": ["-c:v", "h264_qsv", "-preset", "veryfast",
                  "-global_quality", "23", "-pix_fmt", "nv12"],
+    "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4",
+                   "-rc", "vbr", "-cq", "23", "-pix_fmt", "yuv420p"],
 }
-
 
 def encoder_works(ffmpeg, name):
     """An encoder can be listed by ffmpeg yet fail without the right hardware or
@@ -142,7 +215,7 @@ def ffmpeg_setup():
         raise RuntimeError("ffmpeg not found. Install it or run: pip install imageio-ffmpeg")
 
     if VIDEO_ENCODER == "auto":
-        encoder = "h264_qsv" if encoder_works(ffmpeg, "h264_qsv") else "libx264"
+        encoder = next((n for n in ("h264_nvenc", "h264_qsv") if encoder_works(ffmpeg, n)), "libx264")
     else:
         encoder = VIDEO_ENCODER
         if not encoder_works(ffmpeg, encoder):
@@ -198,25 +271,30 @@ class FFmpegWriter:
 # ---------------------------------------------------------------- GPU decoding
 
 # Decode AND downscale on the Intel GPU, then copy only the small frame to the CPU
-GPU_DECODE_ARGS = ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
-GPU_DECODE_FILTER = "vpp_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"
-
+DECODE_PIPELINES = {
+    "qsv": (["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"],
+            "vpp_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
+    "nvdec": (["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+              "scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
+}
 
 class GPUReader:
     """Reads frames from ffmpeg, with the same read()/release() as cv2.VideoCapture.
     Raises RuntimeError if the GPU cannot decode this particular file."""
 
-    def __init__(self, path: Path, width: int, height: int):
+    def __init__(self, path: Path, width: int, height: int, backend: str):
         ffmpeg, _ = ffmpeg_setup()
+        hw_args, hw_filter = DECODE_PIPELINES[backend]
         self.width, self.height = width, height
         cmd = [
             ffmpeg, "-nostdin", "-loglevel", "error",
-            *GPU_DECODE_ARGS,
+            *hw_args,
             "-i", str(path), "-map", "0:v:0",
-            "-vf", GPU_DECODE_FILTER.format(w=width, h=height),
-            "-fps_mode", "passthrough",        # one output frame per source frame
+            "-vf", hw_filter.format(w=width, h=height),
+            "-fps_mode", "passthrough",
             "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
         ]
+
         self.log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.log)
 
@@ -247,22 +325,28 @@ class GPUReader:
         self.proc.stdout.close()
         self.log.close()
 
-
 def open_frame_source(path: Path, cap, width: int, height: int):
     """GPU decoding if possible, otherwise the OpenCV capture that is already open."""
     if VIDEO_DECODER == "opencv":
         print("Decoding: CPU (OpenCV)")
         return cap
 
+    backends = ["nvdec", "qsv"] if VIDEO_DECODER == "auto" else [VIDEO_DECODER]
     try:
         if cap.get(cv2.CAP_PROP_ORIENTATION_META):
             raise RuntimeError("video has a rotation tag, which OpenCV handles")
         w, h = target_size(width, height)
-        source = GPUReader(path, w - w % 2, h - h % 2)
-        print("Decoding: Intel GPU (QSV)")
-        return source
+        reasons = []
+        for backend in backends:
+            try:
+                source = GPUReader(path, w - w % 2, h - h % 2, backend)
+                print(f"Decoding: GPU ({backend})")
+                return source
+            except RuntimeError as exc:
+                reasons.append(f"{backend}: {exc}")
+        raise RuntimeError("; ".join(reasons))
     except RuntimeError as exc:
-        if VIDEO_DECODER == "qsv":
+        if VIDEO_DECODER != "auto":
             raise
         print(f"Decoding: CPU (OpenCV) - GPU decode unavailable: {exc}")
         return cap
@@ -493,7 +577,7 @@ async def lifespan(app: FastAPI):
     # Warm up at startup so the first request doesn't pay the initialisation cost
     start = time.time()
     ffmpeg_setup()
-    inference_device()
+    select_backend()
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
     predict(blank) # predict nothing

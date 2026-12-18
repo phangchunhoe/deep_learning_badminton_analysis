@@ -6,7 +6,8 @@ directories:
 
 # Model Configuration
 model:
-  filename: vision.pt
+  filename: vision_openvino_model
+  openvino_filename: vision_openvino_model
   confidence: 0.25
 
 # Video Configuration

@@ -17,6 +17,7 @@ RESULT_DIR = BASE_DIR / config["directories"]["results"]
 
 # Model Configuration
 MODEL_PATH = MODEL_DIR / config["model"]["filename"]
+OPENVINO_MODEL_PATH = MODEL_DIR / config["model"]["openvino_filename"]
 CONFIDENCE = config["model"]["confidence"]
 
 # Video Configuration
@@ -55,6 +56,10 @@ if MAX_OUTPUT_WIDTH is not None and MAX_OUTPUT_WIDTH <= 0:
     raise ValueError("config.yaml: video.max_output_width must be positive or null")
 if not 0 < EOF_TOLERANCE <= 1:
     raise ValueError("config.yaml: processing.eof_tolerance must be between 0 and 1")
+if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv", "h264_nvenc"):
+    raise ValueError("config.yaml: video.encoder must be auto, libx264, h264_qsv or h264_nvenc")
+if VIDEO_DECODER not in ("auto", "qsv", "nvdec", "opencv"):
+    raise ValueError("config.yaml: video.decoder must be auto, qsv, nvdec or opencv")
 
 # Create directories if they don't exist
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
