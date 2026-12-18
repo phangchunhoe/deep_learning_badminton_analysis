@@ -1,3 +1,4 @@
+# main.py
 """Badminton Analysis API: FastAPI endpoints only.
 
 All tunable settings live in config.yaml (loaded by config.py). The heavy lifting is in:

@@ -1,3 +1,4 @@
+# utils/backend.py
 """Hardware detection, model loading and batched YOLO detection."""
 
 import shutil

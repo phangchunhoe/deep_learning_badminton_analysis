@@ -1,3 +1,4 @@
+# utils/ffmpeg_utils.py
 """ffmpeg discovery, encoder selection and the H.264 video writer."""
 
 import shutil

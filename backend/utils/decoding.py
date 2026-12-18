@@ -1,3 +1,4 @@
+# utils/decoding.py
 """Optional GPU video decoding (NVDEC / Quick Sync) with an OpenCV fallback."""
 
 import subprocess

@@ -1,3 +1,4 @@
+# utils/frames.py
 """Frame resizing and the cached detection-overlay drawing."""
 
 import cv2

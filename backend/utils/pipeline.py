@@ -1,3 +1,4 @@
+# utils/pipeline.py
 """The three-stage reader -> detection -> writer video pipeline."""
 
 import queue
