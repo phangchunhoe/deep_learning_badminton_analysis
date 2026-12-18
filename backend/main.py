@@ -1,51 +1,37 @@
 # main.py
-"""Badminton Analysis API: FastAPI endpoints only.
+"""Badminton Analysis API.
 
-All tunable settings live in config.yaml (loaded by config.py). The heavy lifting is in:
-    backend.py       hardware detection, model loading, batched detection
-    ffmpeg_utils.py  ffmpeg / encoder setup and the H.264 writer
-    decoding.py      optional GPU video decoding
-    frames.py        resizing and detection overlays
-    pipeline.py      reader -> detection -> writer pipeline
-    pose_routes.py   /pose_estimation endpoints (court calibration + player tracking)
+All tunable settings live in config.yaml (loaded by config.py). The work is in:
+    utils/backend.py          hardware detection, model loading, batched detection
+    utils/inference.py        the single inference pass over the video (no video is written)
+    utils/analysis.py         detections + court calibration + player tracking -> JSON
+    utils/analysis_routes.py  POST /analysis (JSON) and POST /export (video from the JSON)
+    utils/render.py           draws a stored analysis onto a video (export only)
+    utils/pipeline.py         reader -> overlay -> writer pipeline (export only)
+    utils/ffmpeg_utils.py     ffmpeg / encoder setup and the H.264 writer
+    utils/decoding.py         optional GPU video decoding
+    utils/frames.py           resizing and cached overlay drawing
 """
 
-import shutil
 import time
-import traceback
-import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-import cv2
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
 
+from config import DOWNSCALE_SHORT_SIDE, HOST, PORT
+from utils.analysis_routes import router as analysis_router
 from utils.backend import batch_size, predict_frames, select_backend
-from config import (
-    UPLOAD_DIR,
-    RESULT_DIR,
-    DOWNSCALE_SHORT_SIDE,
-    EOF_TOLERANCE,
-    KEEP_RESULTS,
-    HOST,
-    PORT,
-)
-from utils.decoding import open_frame_source
 from utils.ffmpeg_utils import ffmpeg_setup
-from utils.pipeline import run_pipeline
-from utils.pose_routes import router as pose_router
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Warm up at startup so the first request doesn't pay the initialisation cost
     start = time.time()
-    ffmpeg_setup()
+    ffmpeg_setup()                         # used by /export
     select_backend()
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
@@ -65,98 +51,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Truncated"],
 )
 
-# /pose_estimation (POST) and /pose_estimation/{job_id}/video (GET).
-# Without this line those URLs do not exist, which is the 404 you saw.
-app.include_router(pose_router)
+app.include_router(analysis_router)
 
 
 @app.get("/")
 def home():
     return {"message": "Badminton Analysis API is running!"}
-
-
-@app.post("/analyze")
-def analyze_video(video: UploadFile = File(...)):
-    # An unhandled exception produces a 500 WITHOUT CORS headers, which the browser
-    # reports as a vague "Failed to fetch". Convert it to an HTTPException so the
-    # frontend can show the real message.
-    try:
-        return _analyze(video)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
-
-
-def _analyze(video: UploadFile):
-
-    job_id = str(uuid.uuid4())
-    input_path = UPLOAD_DIR / f"{job_id}_{Path(video.filename).name}"
-    output_path = RESULT_DIR / f"{job_id}_annotated.mp4"
-
-    start_time = time.time()
-    cap = None
-    source = None
-    succeeded = False
-
-    try:
-        # Save uploaded video
-        with input_path.open("wb") as buffer:
-            shutil.copyfileobj(video.file, buffer)
-        print(f"Saved upload: {input_path.name} ({input_path.stat().st_size / 1e6:.1f} MB)")
-
-        cap = cv2.VideoCapture(str(input_path))
-
-        # Check the capture opened BEFORE trusting any of its properties
-        if not cap.isOpened():
-            raise HTTPException(status_code=400, detail="Unable to read uploaded video")
-
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
-        if fps <= 0 or width <= 0 or height <= 0 or total_frames <= 0:
-            raise HTTPException(status_code=400, detail="Video metadata is invalid")
-
-        print(f"Frames: {total_frames} | FPS: {fps:.2f} | Size: {width}x{height}")
-
-        source = open_frame_source(input_path, cap, width, height)
-        written = run_pipeline(source, output_path, fps, total_frames)
-
-        if written == 0 or not output_path.exists() or output_path.stat().st_size < 1024:
-            raise HTTPException(status_code=500,
-                                detail="No video frames were written to the output file")
-
-        truncated = written < total_frames * EOF_TOLERANCE
-        if truncated:
-            print(f"WARNING: output is truncated - wrote {written} of {total_frames} frames.")
-        succeeded = True
-
-    finally:
-        if source is not None and source is not cap:
-            source.release()
-        if cap is not None:
-            cap.release()
-        input_path.unlink(missing_ok=True)
-        if not succeeded:
-            output_path.unlink(missing_ok=True)   # don't leave half-written files
-
-    print(f"Output ready: {output_path} ({output_path.stat().st_size / 1e6:.1f} MB) "
-          f"in {time.time() - start_time:.1f}s")
-
-    return FileResponse(
-        path=str(output_path),
-        media_type="video/mp4",
-        filename="annotated_video.mp4",
-        headers={"X-Truncated": "true" if truncated else "false"},
-        # The browser keeps its own copy as a blob, so delete the file on disk
-        background=None if KEEP_RESULTS else BackgroundTask(output_path.unlink, missing_ok=True),
-    )
 
 
 if __name__ == "__main__":

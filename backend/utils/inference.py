@@ -1,0 +1,147 @@
+# utils/inference.py
+"""The inference pass: reader thread -> detection (this thread). No video is written.
+
+Only the frames that are analysed (every `frame_interval`-th) are downscaled and queued; the
+frames in between are just skipped with grab(), which saves most of the per-frame work.
+"""
+
+import queue
+import threading
+import time
+
+import cv2
+
+from config import ANALYSIS_FPS, MAX_BAD_READS, EOF_TOLERANCE
+from utils.frames import downscale_frame
+
+QUEUE_SIZE = 8              # analysed frames buffered between the reader and detection
+END = None                  # no more frames
+
+
+def run_inference(cap, fps: float, total_frames: int, analyzer):
+    """Feed the analysed frames of the video to `analyzer` (batch_size / start / analyze).
+
+    `analyzer.analyze(frames, indices)` gets up to `analyzer.batch_size` frames and their
+    frame numbers within the video. Returns the number of source frames that were read."""
+    frame_interval = max(1, round(fps / ANALYSIS_FPS))      # same rule as pipeline.run_pipeline
+    total_analysed = (total_frames + frame_interval - 1) // frame_interval
+    analyzer.start(fps, frame_interval)
+
+    read_queue = queue.Queue(maxsize=QUEUE_SIZE)
+    stop = threading.Event()        # set when a stage fails, so nothing waits forever
+    errors = []
+    stats = {"read": 0, "bad": 0, "analysed": 0, "last_print": 0.0}
+    start_time = time.time()
+
+    def put(item):
+        while not stop.is_set():
+            try:
+                read_queue.put(item, timeout=0.1)
+                return True
+            except queue.Full:
+                pass
+        return False
+
+    def get():
+        while not stop.is_set():
+            try:
+                return read_queue.get(timeout=0.1)
+            except queue.Empty:
+                pass
+        return END
+
+    def reader():
+        try:
+            count = 0               # source frames consumed so far (= index of the next frame)
+            bad_streak = 0
+            have_frame = False
+            size = None
+            while not stop.is_set():
+                wanted = count % frame_interval == 0
+                if wanted:
+                    ret, frame = cap.read()
+                else:
+                    # Skip: decode without converting. A GPU reader has no grab(), so read it.
+                    ret = cap.grab() if hasattr(cap, "grab") else cap.read()[0]
+                    frame = None
+
+                if not ret:
+                    # False both at the true end of the video AND on a bad packet
+                    if count >= total_frames * EOF_TOLERANCE:
+                        break
+                    bad_streak += 1
+                    if not have_frame or bad_streak > MAX_BAD_READS:
+                        print(f"ERROR: decoder gave up at frame {count}/{total_frames}. "
+                              f"The input video is probably damaged at this point.")
+                        break
+                    stats["bad"] += 1       # keep the numbering, just skip this frame
+                    count += 1
+                    continue
+
+                bad_streak = 0
+                have_frame = True
+                if wanted:
+                    item = downscale_frame(frame)
+                    if size is None:
+                        size = item.shape[:2]
+                        print(f"Processing at {size[1]}x{size[0]}")
+                    elif item.shape[:2] != size:
+                        item = cv2.resize(item, (size[1], size[0]))
+                    if not put((count, item)):
+                        return
+                count += 1
+
+            stats["read"] = count
+            put(END)
+        except Exception as exc:
+            errors.append(exc)
+            stop.set()
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+
+    batch, batch_idx = [], []
+
+    def flush():
+        if not batch:
+            return
+        analyzer.analyze(list(batch), list(batch_idx))
+        stats["analysed"] += len(batch)
+        batch.clear()
+        batch_idx.clear()
+
+        now = time.time()
+        if now - stats["last_print"] >= 1.0 or stats["analysed"] >= total_analysed:
+            stats["last_print"] = now
+            elapsed = max(now - start_time, 1e-6)
+            speed = stats["analysed"] / elapsed
+            remaining = max(total_analysed - stats["analysed"], 0) / speed
+            print(f"Progress: {min(stats['analysed'] / total_analysed, 1) * 100:.1f}% | "
+                  f"Analysed frames: {stats['analysed']}/{total_analysed} | "
+                  f"Speed: {speed:.1f} analysed FPS | "
+                  f"Elapsed: {elapsed:.0f}s | Remaining: {remaining:.0f}s")
+
+    finished = False
+    try:
+        while True:
+            item = get()
+            if item is END:
+                break
+            index, frame = item
+            batch.append(frame)
+            batch_idx.append(index)
+            if len(batch) >= analyzer.batch_size:
+                flush()
+        if not stop.is_set():
+            flush()                 # the last, possibly smaller, batch
+        finished = True
+    finally:
+        if not finished:
+            stop.set()              # detection failed: release the reader
+        thread.join()
+
+    if errors:
+        raise errors[0]
+    if stats["bad"]:
+        print(f"WARNING: {stats['bad']} unreadable frame(s) were skipped.")
+    return stats["read"]
