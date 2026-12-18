@@ -34,8 +34,10 @@ It is configured the following technologies:
 ---
 
 ## When importing a new `model.pt` file, remember to:
+One is for Intel Arc GPU, the other is for NVIDIA's GPUs
 ``` bash
 py .\backend\export_openvino.py
+py .\backend\export_tensorrt.py
 ```
 
 ## Debugging:
@@ -155,3 +157,5 @@ other computers will be different.
 3. Run `python export_openvino.py`.
 4. In `config.yaml`, set `model.filename` to `vision_openvino_model`.
 5. Start the server. The console shows whether each step uses the GPU or CPU.
+
+## On NVIDIAs GPUS

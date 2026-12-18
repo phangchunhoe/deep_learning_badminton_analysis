@@ -36,6 +36,15 @@ DOWNSCALE_SHORT_SIDE = processing.get("downscale_short_side", 720)   # null -> N
 MAX_BAD_READS = processing.get("max_bad_reads", 30)
 EOF_TOLERANCE = processing.get("eof_tolerance", 0.98)
 
+# NVIDIAs GPU Configuration
+nvidia = config.get("nvidia") or {}
+NVIDIA_BATCH_SIZE = int(nvidia.get("batch_size", 8))
+USE_TENSORRT = bool(nvidia.get("tensorrt", True))
+TENSORRT_ENGINE_PATH = MODEL_DIR / f"{MODEL_PATH.stem}_b{NVIDIA_BATCH_SIZE}_i{IMG_SIZE}.engine"
+
+if NVIDIA_BATCH_SIZE < 1:
+    raise ValueError("config.yaml: nvidia.batch_size must be at least 1")
+
 # Debugging
 KEEP_RESULTS = (config.get("debug") or {}).get("keep_results", False)
 

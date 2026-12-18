@@ -38,18 +38,26 @@ from config import (
     KEEP_RESULTS,
     HOST,
     PORT,
-    OPENVINO_MODEL_PATH
+    OPENVINO_MODEL_PATH,
+    NVIDIA_BATCH_SIZE,
+    USE_TENSORRT,
+    TENSORRT_ENGINE_PATH,
 )
 
 # All tunable settings live in config.yaml (loaded by config.py).
 
-QUEUE_SIZE = 8        # frames buffered between stages (limits memory use)
-REPEAT = "repeat"     # "write the previous frame again" (used for unreadable frames)
-END = None            # no more frames
+QUEUE_SIZE = 8              # frames buffered between stages (limits memory use)
+MAX_PENDING_FRAMES = 48     # most frames held back while a detection batch fills up
+REPEAT = "repeat"           # "write the previous frame again" (used for unreadable frames)
+END = None                  # no more frames
 
-# Selecting whether to use intel GPU or Nvidia GPU. 
-# If Intel -> openvino
-# If Nvidia -> .pt 
+
+# ---------------------------------------------------------------- hardware + model
+
+# NVIDIA GPU  -> PyTorch model (or a TensorRT engine if one was exported), batched detection
+# Intel GPU   -> OpenVINO model, one frame per detection call (unchanged behaviour)
+# Neither     -> PyTorch model on the CPU, one frame per detection call
+
 def intel_gpus():
     """{'GPU.0': 'Intel(R) Arc(TM) ... (dGPU)', ...}; empty if OpenVINO is missing or sees none."""
     try:
@@ -61,24 +69,40 @@ def intel_gpus():
             for d in core.available_devices if d.startswith("GPU")}
 
 
+def nvidia_model():
+    """The TensorRT engine if one was exported for this batch size and image size,
+    otherwise the plain PyTorch model."""
+    if not USE_TENSORRT:
+        return MODEL_PATH
+    if TENSORRT_ENGINE_PATH.is_file():
+        return TENSORRT_ENGINE_PATH
+    print(f"TensorRT: '{TENSORRT_ENGINE_PATH.name}' not found, using the PyTorch model. "
+          f"Run export_tensorrt.py for a speed-up.")
+    return MODEL_PATH
+
+
 @lru_cache(maxsize=1)
 def select_backend():
     """Detect the hardware first, then pick the model format that suits it.
     Returns (model_path, device). Priority: NVIDIA (CUDA) > Intel GPU (OpenVINO) > CPU."""
 
-    # An explicit non-Intel device in config.yaml wins (cpu, cuda:0, ...)
+    # 1. NVIDIA (automatic, or chosen explicitly with device: cuda / cuda:0 ...)
+    if DEVICE.startswith("cuda") or (DEVICE == "auto" and torch.cuda.is_available()):
+        device = "cuda:0" if DEVICE == "auto" else DEVICE
+        if DEVICE == "auto":
+            print(f"Detection: NVIDIA {torch.cuda.get_device_name(0)} (CUDA)")
+        else:
+            print(f"Detection: {DEVICE}")
+        return nvidia_model(), device
+
+    # An explicit non-Intel device in config.yaml wins (cpu, ...)
     if DEVICE != "auto" and not DEVICE.startswith("xpu"):
         print(f"Detection: {DEVICE}")
         return MODEL_PATH, DEVICE
 
-    # 1. NVIDIA
-    if DEVICE == "auto":
-        if torch.cuda.is_available():
-            print(f"Detection: NVIDIA {torch.cuda.get_device_name(0)} (CUDA)")
-            return MODEL_PATH, "cuda:0"
-        if shutil.which("nvidia-smi"):
-            print("WARNING: NVIDIA GPU found, but this PyTorch build has no CUDA support. "
-                  "Install the CUDA build of torch to use it.")
+    if DEVICE == "auto" and shutil.which("nvidia-smi"):
+        print("WARNING: NVIDIA GPU found, but this PyTorch build has no CUDA support. "
+              "Install the CUDA build of torch to use it.")
 
     # 2. Intel GPU
     gpus = intel_gpus()
@@ -109,67 +133,71 @@ def select_backend():
     return OPENVINO_MODEL_PATH, (f"xpu:{index}" if index else "xpu")
 
 
-# Load the trained model once, in the format that matches the hardware. The lock
-# stops two requests from using the same predictor at the same time.
-model_file, run_device = select_backend()
-model = YOLO(str(model_file))
-use_half = run_device.startswith("cuda")      # FP16 on NVIDIA; OpenVINO manages its own precision
+def load_model():
+    """Load the model that suits the hardware. A TensorRT engine is test-run first, because
+    it can fail to load (different GPU or TensorRT version); then the .pt is used instead."""
+    path, device = select_backend()
+    loaded = YOLO(str(path))
+    if path.suffix == ".engine":
+        try:
+            blank = np.zeros((360, 640, 3), np.uint8)
+            loaded.predict([blank] * NVIDIA_BATCH_SIZE, imgsz=IMG_SIZE, device=device,
+                           half=True, verbose=False)
+            print(f"TensorRT: using {path.name}")
+        except Exception as exc:
+            print(f"WARNING: the TensorRT engine could not be used "
+                  f"({type(exc).__name__}: {exc}). Re-run export_tensorrt.py on this "
+                  f"machine. Using the PyTorch model instead.")
+            path = MODEL_PATH
+            loaded = YOLO(str(path))
+    return loaded, path, device
 
-# Load the trained model once. The lock stops two requests from using the
-# same predictor at the same time (YOLO predictors are not thread-safe).
+
+# Load the trained model once, in the format that matches the hardware. The lock
+# stops two requests from using the same predictor at the same time
+# (YOLO predictors are not thread-safe).
+model, model_file, run_device = load_model()
 inference_lock = threading.Lock()
 
+use_half = run_device.startswith("cuda")                 # FP16 on NVIDIA; OpenVINO manages its own precision
+batching = run_device.startswith("cuda")                 # batched detection is NVIDIA-only
+batch_size = NVIDIA_BATCH_SIZE if batching else 1        # detection frames per predict call
+engine_batch = NVIDIA_BATCH_SIZE if model_file.suffix == ".engine" else 0   # a TensorRT engine has a fixed batch
+print(f"Detection batch size: {batch_size}")
 
-def predict(frame):
+
+def predict_frames(frames):
+    """Detect on a list of frames. Returns one result per frame, in the same order."""
     with inference_lock:
-        return model.predict(
-            frame,
+        if not batching:
+            # Intel / CPU: one frame at a time, exactly as before
+            return [model.predict(
+                        frame,
+                        conf=CONFIDENCE,
+                        imgsz=IMG_SIZE,
+                        max_det=MAX_DET,
+                        device=run_device,
+                        half=use_half,
+                        verbose=False,
+                    )[0] for frame in frames]
+
+        count = len(frames)
+        batch = list(frames)
+        if engine_batch and count < engine_batch:
+            # A TensorRT engine only accepts its exact batch size, so pad with copies
+            # of the last frame and throw the extra results away
+            batch += [frames[-1]] * (engine_batch - count)
+
+        results = model.predict(
+            batch,
             conf=CONFIDENCE,
             imgsz=IMG_SIZE,
             max_det=MAX_DET,
             device=run_device,
             half=use_half,
             verbose=False,
-        )[0]
-
-
-@lru_cache(maxsize=1)
-def inference_device():
-    """Choose where detection runs, and say so. Ultralytics only logs a warning and
-    carries on with the CPU if the GPU is missing, so check it here."""
-    if DEVICE != "auto" and not DEVICE.startswith("xpu"):
-        print(f"Detection: {DEVICE}")
-        return DEVICE
-
-    gpus = {}
-    if MODEL_PATH.is_dir():   # a folder means an OpenVINO export
-        import openvino
-        core = openvino.Core()
-        gpus = {d: core.get_property(d, "FULL_DEVICE_NAME")
-                for d in core.available_devices if d.startswith("GPU")}
-
-    if DEVICE == "auto":
-        if not gpus:
-            reason = ("OpenVINO sees no GPU" if MODEL_PATH.is_dir()
-                      else "run export_openvino.py to use the GPU")
-            print(f"Detection: CPU ({reason})")
-            return "cpu"
-        # With several GPUs, prefer a discrete card, then anything called Arc
-        name = max(gpus, key=lambda d: ("dGPU" in gpus[d], "Arc" in gpus[d]))
-    else:
-        index = DEVICE.partition(":")[2]
-        name = f"GPU.{index}" if index else "GPU"
-        if name == "GPU" and "GPU.0" in gpus:
-            name = "GPU.0"
-        if name not in gpus:
-            raise RuntimeError(f"device '{DEVICE}' needs an OpenVINO-exported model and a "
-                               f"visible Intel GPU. GPUs found: {gpus or 'none'}")
-
-    print(f"Detection: {name} ({gpus[name]})")
-    index = name.partition(".")[2]
-    return f"xpu:{index}" if index else "xpu"
-
-
+        )
+        return list(results[:count])
 
 
 # ---------------------------------------------------------------- ffmpeg
@@ -186,7 +214,8 @@ def find_ffmpeg():
     except ImportError:
         return None
 
-# Includes intel CPU, GPU and NVIDIAs GPUs
+
+# Software, Intel Quick Sync and NVIDIA NVENC encoders
 ENCODER_ARGS = {
     "libx264": ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"],
     "h264_qsv": ["-c:v", "h264_qsv", "-preset", "veryfast",
@@ -194,6 +223,7 @@ ENCODER_ARGS = {
     "h264_nvenc": ["-c:v", "h264_nvenc", "-preset", "p4",
                    "-rc", "vbr", "-cq", "23", "-pix_fmt", "yuv420p"],
 }
+
 
 def encoder_works(ffmpeg, name):
     """An encoder can be listed by ffmpeg yet fail without the right hardware or
@@ -215,7 +245,8 @@ def ffmpeg_setup():
         raise RuntimeError("ffmpeg not found. Install it or run: pip install imageio-ffmpeg")
 
     if VIDEO_ENCODER == "auto":
-        encoder = next((n for n in ("h264_nvenc", "h264_qsv") if encoder_works(ffmpeg, n)), "libx264")
+        encoder = next((n for n in ("h264_nvenc", "h264_qsv") if encoder_works(ffmpeg, n)),
+                       "libx264")
     else:
         encoder = VIDEO_ENCODER
         if not encoder_works(ffmpeg, encoder):
@@ -270,13 +301,14 @@ class FFmpegWriter:
 
 # ---------------------------------------------------------------- GPU decoding
 
-# Decode AND downscale on the Intel GPU, then copy only the small frame to the CPU
+# Decode AND downscale on the GPU, then copy only the small frame to the CPU
 DECODE_PIPELINES = {
     "qsv": (["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"],
             "vpp_qsv=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
     "nvdec": (["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
               "scale_cuda=w={w}:h={h}:format=nv12,hwdownload,format=nv12"),
 }
+
 
 class GPUReader:
     """Reads frames from ffmpeg, with the same read()/release() as cv2.VideoCapture.
@@ -291,10 +323,9 @@ class GPUReader:
             *hw_args,
             "-i", str(path), "-map", "0:v:0",
             "-vf", hw_filter.format(w=width, h=height),
-            "-fps_mode", "passthrough",
+            "-fps_mode", "passthrough",        # one output frame per source frame
             "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
         ]
-
         self.log = tempfile.TemporaryFile()
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=self.log)
 
@@ -324,6 +355,7 @@ class GPUReader:
         self.proc.wait()
         self.proc.stdout.close()
         self.log.close()
+
 
 def open_frame_source(path: Path, cap, width: int, height: int):
     """GPU decoding if possible, otherwise the OpenCV capture that is already open."""
@@ -407,6 +439,11 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
         reader thread -> [queue] -> detection (this thread) -> [queue] -> writer thread
         (uses multithreading)
 
+    On an NVIDIA GPU the detection stage collects `batch_size` frames to analyse and
+    detects on them in ONE call; frames after the first waiting one are held back (in
+    order) until the batch is done. With batch_size 1 (Intel / CPU) every frame is
+    passed on immediately, as before.
+
     Returns the number of frames written."""
     frame_interval = max(1, round(fps / ANALYSIS_FPS))
     total_detections = (total_frames + frame_interval - 1) // frame_interval
@@ -414,13 +451,13 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
 
     # Prepare several frames in advance
     read_queue = queue.Queue(maxsize=QUEUE_SIZE) # retrieve prepared frames
-    write_queue = queue.Queue(maxsize=QUEUE_SIZE) # save processed frames while detection continues 
+    write_queue = queue.Queue(maxsize=QUEUE_SIZE) # save processed frames while detection continues
     stop = threading.Event()    # set when any stage fails, so no stage waits forever
     errors = []
     stats = {"written": 0, "detections": 0, "bad": 0}
     start_time = time.time()
 
-    # helper methods 
+    # helper methods
     def put(q, item):
         while not stop.is_set():
             try:
@@ -483,7 +520,7 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
             errors.append(exc)
             stop.set()
 
-    # Recieves frames from write_queue, applies detection overlay and sends them to FFmpeg to create an output video
+    # Receives frames from write_queue, applies detection overlay and sends them to FFmpeg to create an output video
     def writer():
         out = None
         try:
@@ -531,10 +568,41 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
     for thread in threads:
         thread.start()
 
+    overlay = None    # drawing of the latest detections, reused between detections
+    pending = []      # items waiting for a detection batch, kept in order: REPEAT or [frame, needs_detection]
+    to_detect = []    # the frames of the current batch that need detection
+
+    def flush():
+        """Detect on the collected batch in ONE call, then pass the waiting items on in order.
+        Returns False if the pipeline was stopped."""
+        nonlocal overlay
+        overlays = iter(())
+        if to_detect:
+            height, width = to_detect[0].shape[:2]
+            results = predict_frames(to_detect)
+            overlays = iter([make_overlay(result, height, width) for result in results])
+            stats["detections"] += len(results)
+
+        released = list(pending)
+        pending.clear()
+        to_detect.clear()
+
+        for entry in released:
+            if entry is REPEAT:
+                out_item = REPEAT
+            else:
+                frame, needs_detection = entry
+                if needs_detection:
+                    overlay = next(overlays)
+                out_item = (frame, overlay)
+            if not put(write_queue, out_item):
+                return False
+        return True
+
     finished = False
     try:
         index = 0
-        overlay = None    # drawing of the latest detections, reused between detections
+        ok = True
 
         # Performs YOLO predictions when necessary
         while True:
@@ -542,16 +610,28 @@ def run_pipeline(cap, output_path: Path, fps: float, total_frames: int):
             if item is END:
                 break
 
-            if item is not REPEAT:
-                if index % frame_interval == 0: # checks whether current frame should be analysed
-                    result = predict(item)
-                    overlay = make_overlay(result, *item.shape[:2])
-                    stats["detections"] += 1
-                item = (item, overlay)
-
-            if not put(write_queue, item):
-                break
+            if item is REPEAT:
+                entry = REPEAT
+            else:
+                needs_detection = index % frame_interval == 0   # should this frame be analysed?
+                entry = [item, needs_detection]
+                if needs_detection:
+                    to_detect.append(item)
             index += 1
+
+            if to_detect:
+                # A detection is still waiting: keep everything behind it in order
+                pending.append(entry)
+                if len(to_detect) >= batch_size or len(pending) >= MAX_PENDING_FRAMES:
+                    ok = flush()
+            else:
+                # Nothing is waiting: pass the frame straight on with the latest detections
+                ok = put(write_queue, REPEAT if entry is REPEAT else (item, overlay))
+            if not ok:
+                break
+
+        if ok and pending and not stop.is_set():
+            flush()     # the last, possibly smaller, batch
         put(write_queue, END)
         finished = True
     finally:
@@ -580,7 +660,7 @@ async def lifespan(app: FastAPI):
     select_backend()
     side = DOWNSCALE_SHORT_SIDE or 720
     blank = np.zeros((side, side * 16 // 9, 3), np.uint8)
-    predict(blank) # predict nothing
+    predict_frames([blank] * batch_size)   # predict nothing, but warm up the real batch shape
     print(f"Warm-up done in {time.time() - start:.1f}s")
     yield
 

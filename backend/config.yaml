@@ -10,6 +10,10 @@ model:
   openvino_filename: vision_openvino_model
   confidence: 0.25
 
+nvidia:
+  batch_size: 8
+  tensorrt: true
+
 # Video Configuration
 video:
   output_format: mp4
