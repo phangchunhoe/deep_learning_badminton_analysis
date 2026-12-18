@@ -33,13 +33,26 @@ const MAX_GAP_S = 1.0;       // never interpolate or hold a result across a gap 
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 
-// Court metres -> image pixels, with the 3x3 homography from the analysis
 function project(H, x, y) {
-    const w = H[2][0] * x + H[2][1] * y + H[2][2];
+    const w = H[6] * x + H[7] * y + H[8];
     return [
-        (H[0][0] * x + H[0][1] * y + H[0][2]) / w,
-        (H[1][0] * x + H[1][1] * y + H[1][2]) / w,
+        (H[0] * x + H[1] * y + H[2]) / w,
+        (H[3] * x + H[4] * y + H[5]) / w,
     ];
+}
+
+// The court matrix at a video time: blend the two surrounding analysed frames
+function homographyAt(frames, index, time) {
+    if (frames.length === 0) return null;
+    if (index < 0) return frames[0].H;
+    const a = frames[index];
+    const b = frames[index + 1];
+    if (!b) return a.H;
+    const span = b.t - a.t;
+    if (span <= 0 || span > MAX_GAP_S) return a.H;
+    const k = (time - a.t) / span;
+    const H = a.H.map((v, i) => v + (b.H[i] - v) * k);
+    return H.map(v => v / H[8]);
 }
 
 // Index of the last analysed frame with t <= time (frames are sorted by t); -1 if none
@@ -107,8 +120,6 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
         const ctx = canvas.getContext("2d");
 
         const frames = data.frames;
-        const H = data.calibration.h_court_to_img;
-        const courtLines = COURT_LINES.map(([x1, y1, x2, y2]) => [project(H, x1, y1), project(H, x2, y2)]);
         const unit = frameH / 720;                  // strokes and text scale with the frame
 
         let request = 0;
@@ -124,18 +135,25 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
                 ctx.clearRect(0, 0, frameW, frameH);
                 ctx.lineJoin = "round";
 
+                const index = findRecord(frames, time);
+
+                // Court lines, projected with the matrix of THIS moment of the video
                 if (showCourt) {
-                    ctx.strokeStyle = "#00dcff";
-                    ctx.lineWidth = Math.max(1, 1.5 * unit);
-                    for (const [a, b] of courtLines) {
-                        ctx.beginPath();
-                        ctx.moveTo(a[0], a[1]);
-                        ctx.lineTo(b[0], b[1]);
-                        ctx.stroke();
+                    const H = homographyAt(frames, index, time);
+                    if (H) {
+                        ctx.strokeStyle = "#00dcff";
+                        ctx.lineWidth = Math.max(1, 1.5 * unit);
+                        for (const [x1, y1, x2, y2] of COURT_LINES) {
+                            const a = project(H, x1, y1);
+                            const b = project(H, x2, y2);
+                            if (!a.every(Number.isFinite) || !b.every(Number.isFinite)) continue;
+                            ctx.beginPath();
+                            ctx.moveTo(a[0], a[1]);
+                            ctx.lineTo(b[0], b[1]);
+                            ctx.stroke();
+                        }
                     }
                 }
-
-                const index = findRecord(frames, time);
 
                 // Every vision.pt detection of the latest analysed frame
                 if (showDetections && index >= 0 && time - frames[index].t <= MAX_GAP_S) {
@@ -146,7 +164,7 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
                         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
                         ctx.fillStyle = "rgba(255,255,255,0.9)";
                         ctx.fillText(`${data.classes[cls] ?? cls} ${conf.toFixed(2)}`,
-                                     x1, Math.max(12 * unit, y1 - 3 * unit));
+                                    x1, Math.max(12 * unit, y1 - 3 * unit));
                     }
                 }
 
@@ -184,7 +202,6 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
 
             request = requestAnimationFrame(draw);
         };
-
         draw();
         return () => cancelAnimationFrame(request);
 
@@ -509,7 +526,7 @@ function ResultViewer({ item, data }) {
                 <div style={{ position: "relative", width: 640, maxWidth: "100%" }}>
                     <video
                         ref={videoRef}
-                        src={videoUrl}
+                        src={videoUrl || undefined}
                         controls
                         style={{ display: "block", width: "100%" }}
                         onError={(e) =>

@@ -220,14 +220,6 @@ export default function Upload() {
                     Start Analysis →
                 </button>
 
-                <button
-                    className="analyse-button"
-                    onClick={handlePoseEstimation}
-                    disabled={files.length === 0}
-                >
-                    Estimate Court Positions →
-                </button>
-
             </main>
 
         </div>

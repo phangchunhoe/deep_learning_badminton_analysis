@@ -4,9 +4,12 @@
 While the frames go through vision.pt (see utils/inference.py), the Analyzer
     1. keeps every detection of every analysed frame (boxes, classes, confidences),
     2. tracks the player boxes with ByteTrack (stable ID per player, pixel space),
-    3. calibrates the court on ~CALIB_FRAMES evenly spaced frames, using the detections that
-       are already there (no extra inference, no extra video reading).
-When the pass is over, finish() combines the calibration frames, projects every tracked foot
+    3. follows the camera motion between analysed frames (optical flow on the background),
+    4. calibrates the court on ~CALIB_FRAMES evenly spaced frames, using the detections that
+       are already there (no extra inference, no extra video reading), and stores each
+       calibration in the reference view (the first analysed frame).
+When the pass is over, finish() combines the calibration frames, builds one court->image
+matrix PER FRAME (camera motion * reference calibration), projects every tracked foot
 point (midpoint of the bottom edge of the box) to court metres, smooths the tracks and
 returns one JSON-ready dict. The frontend draws everything from that dict, and the export
 endpoint (utils/render.py) draws the same data onto the video.
@@ -15,6 +18,7 @@ endpoint (utils/render.py) draws the same data onto the video.
 import math
 import threading
 
+import cv2
 import numpy as np
 from ultralytics.trackers import BYTETracker
 from ultralytics.utils import IterableSimpleNamespace
@@ -41,13 +45,14 @@ class _Detections:
 
     def __len__(self):
         return len(self.conf)
-    
+
     def __getitem__(self, idx):
         return _Detections(self.xyxy[idx], self.conf[idx], self.cls[idx])
 
     @property
     def xywhr(self):
         return self.xywh
+
 
 def _make_tracker(frame_rate):
     fps = max(1, int(round(frame_rate)))
@@ -59,13 +64,14 @@ def _make_tracker(frame_rate):
         track_buffer=cfg.TRACK_BUFFER,
         match_thresh=cfg.MATCH_THRESH,
         fuse_score=True,
-        fps = fps
+        fps=fps
     )
     # Positional on purpose: the keyword is `frame_rate` in older Ultralytics and `fps` in newer ones
     try:
-        return  BYTETracker(args)
-    except TypeError: 
+        return BYTETracker(args)
+    except TypeError:
         return BYTETracker(args, fps)
+
 
 def _arrays(result):
     """(xyxy, conf, cls) of one vision.pt result as numpy arrays (possibly empty)."""
@@ -121,9 +127,34 @@ class Analyzer:
         self._frame_shape = None                # shape of the processed (downscaled) frames
         self._rows = []                         # one per analysed frame, still in pixel space
         self._calib_frames = set()              # frame numbers used for the court calibration
-        self._candidates = []                   # (quality, homography) per good calibration frame
+        self._candidates = []                   # (quality, reference-view homography) per good calibration frame
         self._tried = 0
         self._assigned = 0
+
+        # Camera motion: _G maps reference-view pixels -> pixels of the current frame
+        self._prev_gray = None
+        self._G = np.eye(3)
+
+    # --- camera motion ------------------------------------------------------------------
+
+    def _camera_step(self, frame, player_xyxy):
+        """Update and return G for this frame. Players are masked out, so only the
+        background (court lines, floor, walls) drives the motion estimate."""
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if self._prev_gray is not None:
+            mask = np.full(gray.shape, 255, np.uint8)
+            for x1, y1, x2, y2 in player_xyxy.astype(int):
+                cv2.rectangle(mask, (x1, y1), (x2, y2), 0, -1)
+            p0 = cv2.goodFeaturesToTrack(self._prev_gray, 400, 0.01, 8, mask=mask)
+            if p0 is not None and len(p0) >= 12:
+                p1, st, _ = cv2.calcOpticalFlowPyrLK(self._prev_gray, gray, p0, None)
+                ok = st.ravel() == 1
+                if ok.sum() >= 12:
+                    G, _ = cv2.findHomography(p0[ok], p1[ok], cv2.RANSAC, 3.0)
+                    if G is not None:
+                        self._G = G @ self._G
+        self._prev_gray = gray
+        return self._G.copy()
 
     # --- inference pass interface --------------------------------------------------------
 
@@ -133,7 +164,7 @@ class Analyzer:
         # The tracker only sees the analysed frames, so give it that rate
         self.tracker = _make_tracker(self.fps / self.frame_interval)
 
-        # Calibrate on evenly spaced analysed frames (the camera is assumed fixed)
+        # Calibrate on evenly spaced analysed frames
         analysed = max(1, -(-self.total_frames // self.frame_interval))
         picks = np.linspace(0.02, 0.98, cfg.CALIB_FRAMES) * (analysed - 1)
         self._calib_frames = {int(round(p)) * self.frame_interval for p in picks}
@@ -149,15 +180,20 @@ class Analyzer:
 
             xyxy, conf, cls = _arrays(result)
             tracks = self._track(xyxy, conf, cls, result.names, frame)
+
+            player_boxes = xyxy[np.isin(cls, self._player_class_ids(result.names))]
+            G = self._camera_step(frame, player_boxes)
+
             self._rows.append({
                 "frame": int(index),
+                "G": G,                                  # reference view -> this frame
                 "det": [[int(c), round(float(p), 2), *(round(float(v), 1) for v in box)]
                         for box, p, c in zip(xyxy, conf, cls)],
                 "tracks": tracks,
             })
 
             if index in self._calib_frames:
-                self._calibrate(frame, result)
+                self._calibrate(frame, result, G)
 
     # --- tracking -----------------------------------------------------------------------
 
@@ -186,7 +222,7 @@ class Analyzer:
 
     # --- calibration (one frame at a time, from the detections already made) --------------
 
-    def _calibrate(self, frame, result):
+    def _calibrate(self, frame, result, G):
         self._tried += 1
         found = assign_anchors(detections_from_result(result))
         if not found:
@@ -200,7 +236,9 @@ class Analyzer:
                                        [ANCHOR_WORLD[n] for n in names],
                                        [found[n] for n in names])
         if quality >= cfg.MIN_QUALITY and plausible(H, frame.shape):
-            self._candidates.append((quality, H))
+            # Store in the reference view so frames from a moving camera can be combined
+            H_ref = np.linalg.inv(G) @ H
+            self._candidates.append((quality, H_ref / H_ref[2, 2]))
 
     # --- after the pass ------------------------------------------------------------------
 
@@ -221,12 +259,19 @@ class Analyzer:
 
         frames = []
         for row in self._rows:
+            # Court metres -> pixels of THIS frame, and its inverse
+            H_t = row["G"] @ cal.H_world_to_img
+            H_t = H_t / H_t[2, 2]
+            H_inv = np.linalg.inv(H_t)
+
             tracks = row["tracks"]
             players = []
             if len(tracks):
                 # Foot point = midpoint of the bottom edge of the box
                 feet = np.stack([(tracks[:, 0] + tracks[:, 2]) / 2, tracks[:, 3]], axis=1)
-                for i, (cx, cy) in enumerate(cal.to_court(feet)):
+                court_pts = cv2.perspectiveTransform(
+                    np.float32(feet).reshape(1, -1, 2), H_inv)[0]
+                for i, (cx, cy) in enumerate(court_pts):
                     if not (np.isfinite(cx) and np.isfinite(cy)):
                         continue
                     if not (x_lo <= cx <= x_hi and y_lo <= cy <= y_hi):
@@ -236,12 +281,13 @@ class Analyzer:
                     players.append({"id": track_id, "x": round(x, 3), "y": round(y, 3),
                                     "box": [round(float(v), 1) for v in tracks[i, :4]]})
             frames.append({"frame": row["frame"], "t": round(row["frame"] / self.fps, 3),
+                           "H": H_t.ravel().tolist(),
                            "det": row["det"], "players": players})
 
         warnings = []
         if not cal.camera_static:
-            warnings.append("The camera seems to move during the video. Court positions assume a "
-                            "fixed camera, so they may be inaccurate.")
+            warnings.append("Camera motion tracking may have drifted, so court lines and "
+                            "positions may be less accurate in parts of the video.")
         if cal.quality < 0.7:
             warnings.append("The court lines matched only partly, so positions may be less accurate.")
         if truncated:

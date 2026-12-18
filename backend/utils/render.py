@@ -32,11 +32,9 @@ class ReplayAnalyzer:
         self.layers = layers
         self.width, self.height = data["frame_size"]
 
-        H = np.float64(data["calibration"]["h_court_to_img"])
-        self.court_lines = []
-        for x1, y1, x2, y2 in SEGMENTS:
-            a, b = cv2.perspectiveTransform(np.float32([[[x1, y1], [x2, y2]]]), H)[0]
-            self.court_lines.append((_pt(np.clip(a, -50000, 50000)), _pt(np.clip(b, -50000, 50000))))
+        # Court -> image matrix of the latest frame that had one. Used as the fallback for
+        # frames without a record (the reference-view matrix, identity camera motion).
+        self._H = np.float64(data["calibration"]["h_court_to_img"])
 
     # --- pipeline interface -------------------------------------------------------------
 
@@ -47,16 +45,28 @@ class ReplayAnalyzer:
         overlays = []
         for frame, index in zip(frames, indices):
             record = self.frames.get(index)         # None: this frame has no stored analysis
+            if record and "H" in record:
+                self._H = np.float64(record["H"]).reshape(3, 3)
+            H = self._H
             height, width = frame.shape[:2]
             overlays.append(make_overlay_from_drawer(
-                lambda img, record=record: self._draw(img, record), height, width))
+                lambda img, record=record, H=H: self._draw(img, record, H), height, width))
         return overlays
 
     # --- drawing ------------------------------------------------------------------------
 
-    def _draw(self, img, record):
+    @staticmethod
+    def _court_lines(H):
+        """The painted-line model projected into the image with this frame's matrix."""
+        lines = []
+        for x1, y1, x2, y2 in SEGMENTS:
+            a, b = cv2.perspectiveTransform(np.float32([[[x1, y1], [x2, y2]]]), H)[0]
+            lines.append((_pt(np.clip(a, -50000, 50000)), _pt(np.clip(b, -50000, 50000))))
+        return lines
+
+    def _draw(self, img, record, H):
         if self.layers.get("court"):
-            for a, b in self.court_lines:
+            for a, b in self._court_lines(H):
                 cv2.line(img, a, b, (255, 220, 0), 1, cv2.LINE_AA)
 
         players = record["players"] if record else []
