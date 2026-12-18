@@ -38,7 +38,7 @@ from config import (
 from utils.decoding import open_frame_source
 from utils.ffmpeg_utils import ffmpeg_setup
 from utils.pipeline import run_pipeline
-from pose_routes import router as pose_router
+from utils.pose_routes import router as pose_router
 
 
 @asynccontextmanager
