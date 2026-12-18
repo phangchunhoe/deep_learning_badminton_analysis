@@ -29,3 +29,4 @@ dist-ssr
 # Upload files
 /backend/uploads/
 /backend/results/
+/backend/utils/__pycache__

@@ -159,3 +159,5 @@ other computers will be different.
 5. Start the server. The console shows whether each step uses the GPU or CPU.
 
 ## On NVIDIAs GPUS
+Used batched labelling, to run inference on multiple frames instantaneously. 
+Utilises tensorrt, to convert it to a format more tailored for NVIDIA GPUs, to operate much faster 
