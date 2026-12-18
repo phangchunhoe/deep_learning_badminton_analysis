@@ -2,24 +2,28 @@
 
 """Settings for court calibration and player position estimation.
 
+Everything here uses vision.pt only: it finds the court markings (for calibration) and the
+players (boxes). The foot position of a player is the midpoint of the bottom edge of the box.
+
 Kept in a plain Python file so config.py / config.yaml don't have to change.
 Move them into config.yaml later if you prefer.
 """
-
-# --- Pose model (finds the players, their skeletons and ankles) -------------------------
-# Any Ultralytics pose weights work (yolo11n-pose.pt, a YOLO26 pose weight, ...).
-# For an Intel GPU, export it to OpenVINO and point this at the exported folder.
-POSE_MODEL_PATH = "yolo11n-pose.pt"
-POSE_CONFIDENCE = 0.35
-POSE_IMG_SIZE = 960
-POSE_DEVICE = "auto"            # "auto" = same CUDA device as vision.pt, otherwise CPU
-TRACKER = "bytetrack.yaml"      # keeps a stable ID per player
-KEYPOINT_CONFIDENCE = 0.40      # minimum ankle confidence to use the ankle as the foot point
 
 # --- vision.pt class names (print model.names to check; case, "_" and spaces are ignored) -
 CLASS_L = "L_cross"
 CLASS_T = "T_cross"
 CLASS_SMALL_T = "small_t_cross"
+
+# Class names of the players. Every class listed here is tracked as a player.
+PLAYER_CLASSES = ("person",)
+
+# --- Player tracking (ByteTrack) ---------------------------------------------------------
+# Detections must already pass `confidence` in config.yaml to reach the tracker.
+TRACK_HIGH_THRESH = 0.25        # detections above this are matched first
+TRACK_LOW_THRESH = 0.10         # weaker detections can still keep an existing track alive
+NEW_TRACK_THRESH = 0.25         # minimum confidence to start a new track
+TRACK_BUFFER = 30               # how long a lost track is kept (in 1/30 s units, scaled to the analysis rate)
+MATCH_THRESH = 0.8              # box overlap needed to match a detection to a track
 
 # --- Court calibration ------------------------------------------------------------------
 CALIB_FRAMES = 30               # frames sampled across the video to find the court
@@ -47,6 +51,6 @@ SMOOTH_TAU = 0.12               # smoothing time constant in seconds
 MIN_TRACK_FRAMES = 10           # tracks seen less often than this are left out of the summary
 
 # --- Overlay ----------------------------------------------------------------------------
+MINIMAP_IN_VIDEO = False        # the web page draws its own mini court next to the video
 MINIMAP_WIDTH_FRAC = 0.20       # width of the top-down mini court, as a fraction of frame width
 MINIMAP_CORNER = "top-right"    # "top-right", "top-left", "bottom-right" or "bottom-left"
-MINIMAP_IN_VIDEO = False

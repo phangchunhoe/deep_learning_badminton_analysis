@@ -1,75 +1,79 @@
 # utils/pose_analyzer.py
-"""Player tracking on the court: pose model -> foot point -> court metres.
+"""Player tracking on the court: vision.pt boxes -> foot point -> court metres.
 
 PoseAnalyzer plugs into utils.pipeline.run_pipeline in place of the default detection
-analyzer. For every analysed frame it
-    1. runs the pose model with a tracker (stable player IDs, 17 keypoints per player),
-    2. takes the ankle midpoint as the foot point (the bottom of the box if no ankle is seen),
-    3. converts it to court coordinates with the calibration,
-    4. smooths each player's track and drops people who are not on the court,
-    5. draws the skeletons, court lines, coordinates and a top-down mini court.
+analyzer. No second model is used: the player boxes come from vision.pt, the same model
+(and the same batching) as /analyze. For every analysed frame it
+    1. runs vision.pt and keeps the boxes of the player class (cfg.PLAYER_CLASSES),
+    2. tracks them with ByteTrack, so each player keeps a stable ID,
+    3. takes the midpoint of the bottom edge of each box as the foot point,
+    4. converts it to court coordinates with the calibration,
+    5. smooths each player's track and drops people who are not on the court,
+    6. draws the boxes, court lines and coordinates (and optionally a top-down mini court).
 """
 
 import math
 import threading
-from pathlib import Path
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
+from ultralytics.trackers import BYTETracker
+from ultralytics.utils import IterableSimpleNamespace
 
 from utils import pose_config as cfg
-from utils.backend import run_device, use_half
-from utils.court import (COURT_WIDTH, HALF_LENGTH, SEGMENTS, Calibration, court_zone)
+from utils.backend import batch_size, predict_frames
+from utils.court import COURT_WIDTH, HALF_LENGTH, SEGMENTS, Calibration, court_zone, _norm
 from utils.frames import make_overlay_from_drawer
 
-# COCO keypoint order: 0 nose, 5/6 shoulders, 7/8 elbows, 9/10 wrists, 11/12 hips,
-# 13/14 knees, 15/16 ankles
-LEFT_ANKLE, RIGHT_ANKLE = 15, 16
-SKELETON = [(5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12),
-            (11, 13), (13, 15), (12, 14), (14, 16), (0, 1), (0, 2), (1, 3), (2, 4)]
 PALETTE = [(60, 76, 231), (113, 204, 46), (219, 152, 52), (15, 196, 241),
            (182, 89, 155), (156, 188, 26), (34, 126, 230), (193, 182, 52)]
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
-# One pose model shared by all requests. YOLO trackers are not thread-safe, so a job holds
-# pose_lock for its whole run (see pose_routes.py).
+# A job holds this lock for its whole run (see pose_routes.py): one pose job at a time.
 pose_lock = threading.Lock()
-_pose_model = None
-
-
-def _pick_device():
-    if cfg.POSE_DEVICE != "auto":
-        return cfg.POSE_DEVICE
-    if Path(str(cfg.POSE_MODEL_PATH)).is_dir():      # exported OpenVINO folder
-        return run_device
-    return run_device if run_device.startswith("cuda") else "cpu"
-
-
-def load_pose_model():
-    global _pose_model
-    if _pose_model is None:
-        device = _pick_device()
-        print(f"Pose model: {cfg.POSE_MODEL_PATH} on {device}")
-        _pose_model = (YOLO(str(cfg.POSE_MODEL_PATH)), device)
-    return _pose_model
 
 
 def _pt(p):
     return int(round(float(p[0]))), int(round(float(p[1])))
 
 
+class _Detections:
+    """The three things BYTETracker.update() reads from detections: conf, xywh and cls."""
+
+    def __init__(self, xyxy, conf, cls):
+        self.conf = conf
+        self.cls = cls
+        self.xywh = np.stack([(xyxy[:, 0] + xyxy[:, 2]) / 2, (xyxy[:, 1] + xyxy[:, 3]) / 2,
+                              xyxy[:, 2] - xyxy[:, 0], xyxy[:, 3] - xyxy[:, 1]], axis=1)
+
+    def __len__(self):
+        return len(self.conf)
+
+
+def _make_tracker(frame_rate):
+    args = IterableSimpleNamespace(
+        tracker_type="bytetrack",
+        track_high_thresh=cfg.TRACK_HIGH_THRESH,
+        track_low_thresh=cfg.TRACK_LOW_THRESH,
+        new_track_thresh=cfg.NEW_TRACK_THRESH,
+        track_buffer=cfg.TRACK_BUFFER,
+        match_thresh=cfg.MATCH_THRESH,
+        fuse_score=True,
+    )
+    return BYTETracker(args, frame_rate=max(1, int(round(frame_rate))))
+
+
 class PoseAnalyzer:
-    batch_size = 1          # the tracker needs the frames one at a time, in order
 
     def __init__(self, calibration: Calibration):
         self.cal = calibration
-        self.model, self.device = load_pose_model()
+        self.batch_size = batch_size    # vision.pt can detect several frames per call on NVIDIA
         self.fps = 30.0
         self.frame_interval = 1
-        self.records = []           # one entry per analysed frame, returned to the frontend
-        self._first = True          # the first call resets the tracker
-        self._state = {}            # track id -> smoothing state
+        self.records = []               # one entry per analysed frame, returned to the frontend
+        self._state = {}                # track id -> smoothing state
+        self._class_ids = None          # class ids of the players in vision.pt (found on first use)
+        self.tracker = _make_tracker(30)
 
         # The court lines never move (fixed camera), so project them once
         self._court_lines = []
@@ -83,16 +87,20 @@ class PoseAnalyzer:
     def start(self, fps, frame_interval):
         self.fps = float(fps)
         self.frame_interval = int(frame_interval)
+        # The tracker only sees the analysed frames, so give it that rate
+        self.tracker = _make_tracker(self.fps / self.frame_interval)
 
     def analyze(self, frames, indices):
+        # One batched vision.pt call, then the tracker goes through the results in order
+        results = predict_frames(frames)
         overlays = []
-        for frame, index in zip(frames, indices):
-            players = self._players(self._track(frame), index)
+        for frame, index, result in zip(frames, indices, results):
+            players = self._players(self._track(result, frame), index)
             self.records.append({
                 "frame": int(index),
                 "t": round(index / self.fps, 3),
-                "players": [{"id": p["id"], "x": round(p["x"], 3), "y": round(p["y"], 3),
-                             "src": p["src"]} for p in players],
+                "players": [{"id": p["id"], "x": round(p["x"], 3), "y": round(p["y"], 3)}
+                            for p in players],
             })
             height, width = frame.shape[:2]
             overlays.append(make_overlay_from_drawer(
@@ -101,21 +109,37 @@ class PoseAnalyzer:
 
     # --- tracking -----------------------------------------------------------------------
 
-    def _track(self, frame):
-        kwargs = dict(persist=not self._first, tracker=cfg.TRACKER, conf=cfg.POSE_CONFIDENCE,
-                      imgsz=cfg.POSE_IMG_SIZE, device=self.device, verbose=False)
-        if self.device.startswith("cuda") and use_half:
-            kwargs["half"] = True
-        result = self.model.track(frame, **kwargs)[0]
-        self._first = False
-        return result
+    def _player_class_ids(self, names):
+        if self._class_ids is None:
+            wanted = {_norm(n) for n in cfg.PLAYER_CLASSES}
+            ids = [int(i) for i, n in names.items() if _norm(n) in wanted]
+            if not ids:
+                raise RuntimeError(
+                    f"vision.pt has no class matching PLAYER_CLASSES {list(cfg.PLAYER_CLASSES)}. "
+                    f"Classes in the model: {sorted(names.values())}. "
+                    f"Set PLAYER_CLASSES in utils/pose_config.py.")
+            self._class_ids = ids
+        return self._class_ids
 
-    @staticmethod
-    def _foot_point(box, kxy, kcf):
-        ankles = [kxy[i] for i in (LEFT_ANKLE, RIGHT_ANKLE) if kcf[i] >= cfg.KEYPOINT_CONFIDENCE]
-        if ankles:
-            return np.mean(ankles, axis=0), "ankles"
-        return np.array([(box[0] + box[2]) / 2, box[3]]), "bbox"
+    def _track(self, result, frame):
+        """Player boxes of one vision.pt result -> tracked boxes [x1, y1, x2, y2, id, conf]."""
+        boxes = result.boxes
+        ids = self._player_class_ids(result.names)      # also checks the class exists
+        if boxes is None or len(boxes) == 0:
+            return np.empty((0, 6))
+
+        cls = boxes.cls.cpu().numpy().astype(int)
+        keep = np.isin(cls, ids)
+        if not keep.any():
+            return np.empty((0, 6))
+
+        dets = _Detections(boxes.xyxy.cpu().numpy()[keep].astype(float),
+                           boxes.conf.cpu().numpy()[keep].astype(float),
+                           cls[keep])
+        tracks = self.tracker.update(dets, frame)
+        if tracks is None or len(tracks) == 0:
+            return np.empty((0, 6))
+        return np.asarray(tracks)[:, [0, 1, 2, 3, 4, 5]]
 
     def _smooth(self, track_id, x, y, index):
         """Light smoothing per player, and a guard against impossible jumps."""
@@ -141,18 +165,12 @@ class PoseAnalyzer:
         state.update(index=index, bad=0)
         return state["x"], state["y"]
 
-    def _players(self, result, index):
-        boxes = result.boxes
-        if boxes is None or len(boxes) == 0 or result.keypoints is None:
+    def _players(self, tracks, index):
+        if len(tracks) == 0:
             return []
 
-        xyxy = boxes.xyxy.cpu().numpy()
-        ids = boxes.id.int().cpu().tolist() if boxes.id is not None else [None] * len(xyxy)
-        kxy = result.keypoints.xy.cpu().numpy()                     # (N, 17, 2)
-        kcf = (result.keypoints.conf.cpu().numpy() if result.keypoints.conf is not None
-               else np.ones(kxy.shape[:2]))
-
-        feet, sources = zip(*(self._foot_point(xyxy[i], kxy[i], kcf[i]) for i in range(len(xyxy))))
+        # Foot point = midpoint of the bottom edge of the box
+        feet = np.stack([(tracks[:, 0] + tracks[:, 2]) / 2, tracks[:, 3]], axis=1)
         court = self.cal.to_court(feet)
 
         (x_lo, x_hi), (y_lo, y_hi) = cfg.PLAYER_X_RANGE, cfg.PLAYER_Y_RANGE
@@ -162,9 +180,10 @@ class PoseAnalyzer:
                 continue
             if not (x_lo <= cx <= x_hi and y_lo <= cy <= y_hi):
                 continue                                            # spectator, umpire, ...
-            x, y = self._smooth(ids[i], float(cx), float(cy), index)
-            players.append({"id": ids[i], "x": x, "y": y, "src": sources[i], "foot": feet[i],
-                            "box": xyxy[i], "kxy": kxy[i], "kcf": kcf[i]})
+            track_id = int(tracks[i, 4])
+            x, y = self._smooth(track_id, float(cx), float(cy), index)
+            players.append({"id": track_id, "x": x, "y": y,
+                            "foot": feet[i], "box": tracks[i, :4]})
         return players
 
     # --- drawing ------------------------------------------------------------------------
@@ -184,19 +203,17 @@ class PoseAnalyzer:
 
     def _draw_player(self, img, p):
         colour = self._colour(p)
-        kxy, kcf = p["kxy"], p["kcf"]
-        for a, b in SKELETON:
-            if kcf[a] > 0.3 and kcf[b] > 0.3:
-                cv2.line(img, _pt(kxy[a]), _pt(kxy[b]), colour, 2, cv2.LINE_AA)
+        x1, y1, x2, y2 = p["box"]
+        cv2.rectangle(img, _pt((x1, y1)), _pt((x2, y2)), colour, 2, cv2.LINE_AA)
         cv2.circle(img, _pt(p["foot"]), 6, (0, 0, 0), -1, cv2.LINE_AA)
         cv2.circle(img, _pt(p["foot"]), 4, (0, 255, 255), -1, cv2.LINE_AA)
-        label = f"P{p['id'] if p['id'] is not None else '?'}  {p['x']:.2f}, {p['y']:.2f} m"
-        x1, y1 = _pt(p["box"][:2])
-        cv2.putText(img, label, (x1, max(14, y1 - 6)), FONT, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(img, label, (x1, max(14, y1 - 6)), FONT, 0.55, colour, 2, cv2.LINE_AA)
+        label = f"P{p['id']}  {p['x']:.2f}, {p['y']:.2f} m"
+        lx, ly = _pt((x1, y1))
+        cv2.putText(img, label, (lx, max(14, ly - 6)), FONT, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(img, label, (lx, max(14, ly - 6)), FONT, 0.55, colour, 2, cv2.LINE_AA)
 
     def _draw_minimap(self, img, players):
-        """Top-down half court in the bottom-right corner: net at the top, players as dots."""
+        """Top-down half court in a corner: net at the top, players as dots."""
         width, height = self.cal.image_size
         pad = 0.5
         map_w = int(width * cfg.MINIMAP_WIDTH_FRAC)
