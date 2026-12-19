@@ -65,7 +65,14 @@ export function VideoThumb({ file }) {
     );
 }
 
-export default function AnalysisShell({ busy = false, children }) {
+/**
+ * Props
+ *   busy     a video is being analysed (the status check pauses, the server may be slow)
+ *   covered  the front grass has slid up over the whole screen (results view)
+ *   onBack   called by the back button while covered, instead of leaving the page
+ *   overlay  content drawn on top of the grass, below the top bar
+ */
+export default function AnalysisShell({ busy = false, covered = false, onBack, overlay = null, children }) {
 
     const art = useMemo(() => getPixelArt(), []);
 
@@ -76,11 +83,12 @@ export default function AnalysisShell({ busy = false, children }) {
     // null = still checking, true = reachable, false = unreachable
     const [backend, setBackend] = useState(null);
 
-    // While a video is being analysed the server may be too busy to answer, so don't turn red then
-    const busyRef = useRef(busy);
+    // While a video is being analysed the server may be too busy to answer, so don't turn red then.
+    // In the results view the status plate is hidden, so there is nothing to keep up to date either.
+    const pausedRef = useRef(busy || covered);
     useEffect(() => {
-        busyRef.current = busy;
-    }, [busy]);
+        pausedRef.current = busy || covered;
+    }, [busy, covered]);
 
     useEffect(() => {
 
@@ -89,7 +97,7 @@ export default function AnalysisShell({ busy = false, children }) {
 
         const check = async () => {
 
-            if (!busyRef.current) {
+            if (!pausedRef.current) {
 
                 const controller = new AbortController();
                 const timeout = setTimeout(() => controller.abort(), CHECK_TIMEOUT_MS);
@@ -123,8 +131,13 @@ export default function AnalysisShell({ busy = false, children }) {
 
     const dotState = backend === null ? "is-wait" : backend ? "is-up" : "is-down";
 
+    const backToVideos = covered && Boolean(onBack);
+
     return (
-        <div className="ga-scene" style={{ "--bush-h": art.bushBack.h }}>
+        <div
+            className={`ga-scene ${covered ? "is-covered" : ""}`}
+            style={{ "--bush-h": art.bushBack.h }}
+        >
 
             <div className="ga-sky" aria-hidden="true">
                 <img className="ga-sun" src={art.sun.src} alt="" style={{ "--w": art.sun.w }} />
@@ -157,11 +170,28 @@ export default function AnalysisShell({ busy = false, children }) {
 
                 <div className="ga-header-side ga-header-left">
 
-                    <Link className="ga-back" to="/" aria-label="Back to uploads" title="Back to uploads">
+                    <Link
+                        className="ga-back"
+                        to="/"
+                        aria-label={backToVideos ? "Back to videos" : "Back to uploads"}
+                        title={backToVideos ? "Back to videos" : "Back to uploads"}
+                        onClick={(event) => {
+                            // In the results view "back" lowers the grass instead of leaving the page
+                            if (backToVideos) {
+                                event.preventDefault();
+                                onBack();
+                            }
+                        }}
+                    >
                         <PixelBack />
                     </Link>
 
-                    <div className="ga-status" role="status" title={label}>
+                    <div
+                        className={`ga-status ${covered ? "is-hidden" : ""}`}
+                        role="status"
+                        title={label}
+                        aria-hidden={covered}
+                    >
                         <span className={`ga-dot ${dotState}`} aria-hidden="true" />
                         <span className="ga-status-text">{label}</span>
                     </div>
@@ -198,15 +228,20 @@ export default function AnalysisShell({ busy = false, children }) {
                 </div>
             </main>
 
+            {/* The front grass. At rest only its bushy top edge peeks up from the bottom;
+                when `covered` it slides up until the dark green fill fills the whole screen. */}
             <div
-                className="ga-bushes ga-bushes--front"
+                className="ga-curtain"
                 aria-hidden="true"
-                style={{
-                    backgroundImage: `url(${art.bushFront.src})`,
-                    "--tw": art.bushFront.w,
-                    "--th": art.bushFront.h
-                }}
-            />
+                style={{ "--tw": art.bushFront.w, "--th": art.bushFront.h }}
+            >
+                <div
+                    className="ga-bushes ga-curtain-edge"
+                    style={{ backgroundImage: `url(${art.bushFront.src})` }}
+                />
+            </div>
+
+            {overlay}
 
         </div>
     );

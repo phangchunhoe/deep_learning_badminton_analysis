@@ -3,6 +3,7 @@ import { useFiles } from "./FileContent.jsx";
 import { API_URL, MEDIA_ERRORS, errorFromResponse } from "./api.js";
 
 import "./Analysis.css";
+import "./Results.css";          // must come after Analysis.css
 import AnalysisShell, { VideoThumb } from "./AnalysisShell.jsx";
 
 const formatSize = (bytes) => {
@@ -10,6 +11,11 @@ const formatSize = (bytes) => {
     if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
+
+// Transition timing (ms). COVER_MS is a little shorter than the 1.2 s grass slide in Results.css,
+// so the results fade in just as the green finishes covering the screen.
+const COVER_MS = 1000;
+const LEAVE_MS = 380;
 
 // Badminton half court, in metres (BWF). Net at y = 0.
 const COURT_W = 6.10;
@@ -34,12 +40,31 @@ const PLAYER_COLOURS = ["#e74c3c", "#2ecc71", "#3498db", "#f1c40f",
                         "#9b59b6", "#1abc9c", "#e67e22", "#34b6c1"];
 const colourFor = (id) => PLAYER_COLOURS[(id ?? 0) % PLAYER_COLOURS.length];
 
-const MAP_S = 50;            // minimap: pixels per metre
-const MAP_PAD = 0.8;         // minimap: metres of margin around the court
-const TRAIL_SECONDS = 1.5;   // how much recent movement the minimap shows as a tail
+const FONT_PIXEL = '"Press Start 2P", "Courier New", monospace';
+
+// Court map: pixels per metre, metres of margin around the court
+const MAP_S = 90;
+const MAP_PAD = 0.45;
+const MAP_W = Math.round((COURT_W + 2 * MAP_PAD) * MAP_S);
+const MAP_H = Math.round((HALF_L + 2 * MAP_PAD) * MAP_S);
+
+// Heatmap: same idea, tighter margin
+const HEAT_S = 80;
+const HEAT_PAD = 0.25;
+const HEAT_CELL = 0.25;      // heatmap cell size in metres
+const HEAT_W = Math.round((COURT_W + 2 * HEAT_PAD) * HEAT_S);
+const HEAT_H = Math.round((HALF_L + 2 * HEAT_PAD) * HEAT_S);
+
+const TRAIL_SECONDS = 1.5;   // how much recent movement the court map shows as a tail
 const MAX_GAP_S = 1.0;       // never interpolate or hold a result across a gap longer than this
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+// Draggable divider between the court map and the video + heatmap column
+const SPLIT_DEFAULT = 0.48;   // share of the width given to the court map
+const SPLIT_MIN = 0.3;
+const SPLIT_MAX = 0.68;
+const SPLIT_GUTTER = 40;      // px, must match the middle column in Results.css
 
 function project(H, x, y) {
     const w = H[6] * x + H[7] * y + H[8];
@@ -114,6 +139,83 @@ function trailsUntil(frames, index, time) {
     }
     return trails;
 }
+
+/* ------------------------------------------------------ court drawing ---- */
+
+// Grass floor with mown stripes
+function paintFloor(ctx, S, pad, outside = true) {
+    const W = (COURT_W + 2 * pad) * S;
+    const H = (HALF_L + 2 * pad) * S;
+    const x0 = pad * S;
+    const y0 = pad * S;
+
+    ctx.clearRect(0, 0, W, H);
+    if (outside) {
+        ctx.fillStyle = "#0f4d2b";
+        ctx.fillRect(0, 0, W, H);
+    }
+
+    ctx.fillStyle = "#1f7a42";
+    ctx.fillRect(x0, y0, COURT_W * S, HALF_L * S);
+
+    ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+    const band = (HALF_L / 10) * S;
+    for (let i = 0; i < 10; i += 2) ctx.fillRect(x0, y0 + i * band, COURT_W * S, band);
+}
+
+// Court lines and the net (net at the top)
+function paintMarkings(ctx, S, pad, label) {
+    const k = S / 50;
+    const px = (x, y) => [(x + pad) * S, (y + pad) * S];
+
+    ctx.strokeStyle = "#f4f9ff";
+    ctx.lineWidth = Math.max(2, 1.6 * k);
+    ctx.lineCap = "butt";
+    for (const [x1, y1, x2, y2] of COURT_LINES) {
+        const [ax, ay] = px(x1, y1);
+        const [bx, by] = px(x2, y2);
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+    }
+
+    const over = Math.min(0.25, pad * 0.7);
+    const [nx1, ny] = px(-over, 0);
+    const [nx2] = px(COURT_W + over, 0);
+
+    ctx.fillStyle = "#d6e2f5";
+    ctx.fillRect(nx1, ny - 3 * k, nx2 - nx1, 6 * k);
+    ctx.fillStyle = "rgba(244, 249, 255, 0.4)";
+    for (let x = nx1; x < nx2; x += 8 * k) ctx.fillRect(x, ny + 3 * k, 4 * k, 3 * k);
+    ctx.fillStyle = "#ff4d7a";
+    ctx.fillRect(nx1 - 3 * k, ny - 7 * k, 6 * k, 14 * k);
+    ctx.fillRect(nx2 - 3 * k, ny - 7 * k, 6 * k, 14 * k);
+
+    if (label) {
+        ctx.fillStyle = "#f4f9ff";
+        ctx.font = `${Math.round(8 * k)}px ${FONT_PIXEL}`;
+        ctx.textBaseline = "bottom";
+        ctx.fillText("NET", nx1 + 10 * k, ny - 10 * k);
+        ctx.textBaseline = "alphabetic";
+    }
+}
+
+// cyan -> amber -> pink, matching the page palette
+const HEAT_STOPS = [
+    [0, [63, 224, 255]],
+    [0.5, [255, 200, 61]],
+    [1, [255, 77, 122]],
+];
+
+function heatColour(t) {
+    const [a, b] = t < 0.5 ? [HEAT_STOPS[0], HEAT_STOPS[1]] : [HEAT_STOPS[1], HEAT_STOPS[2]];
+    const k = (t - a[0]) / (b[0] - a[0]);
+    const [r, g, bl] = a[1].map((v, i) => Math.round(v + (b[1][i] - v) * k));
+    return `rgba(${r}, ${g}, ${bl}, ${(0.25 + 0.7 * t).toFixed(3)})`;
+}
+
+/* ------------------------------------------------------ video overlay ---- */
 
 // Transparent canvas on top of the video. It is the size of the analysed frames, so every
 // box from the JSON is drawn at its own pixel position and the browser scales it with the video.
@@ -226,18 +328,30 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
     );
 }
 
+/* ----------------------------------------------------------- court map --- */
+
 // Top-down court that follows the video: it reads the video's current time and draws
 // where each player was at that moment (from the same JSON).
 function MiniCourt({ frames, videoRef }) {
 
     const canvasRef = useRef(null);
-    const width = Math.round((COURT_W + 2 * MAP_PAD) * MAP_S);
-    const height = Math.round((HALF_L + 2 * MAP_PAD) * MAP_S);
 
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext("2d");
+        const k = MAP_S / 50;
+
+        // The static court is painted once and copied in on every redraw
+        const base = document.createElement("canvas");
+        base.width = MAP_W;
+        base.height = MAP_H;
+        const baseCtx = base.getContext("2d");
+        const paintBase = () => {
+            paintFloor(baseCtx, MAP_S, MAP_PAD, false);   // no backdrop: the court lies on the grass
+            paintMarkings(baseCtx, MAP_S, MAP_PAD, true);
+        };
+        paintBase();
 
         const px = (x, y) => [(x + MAP_PAD) * MAP_S, (y + MAP_PAD) * MAP_S];
         // Players slightly outside the court are pinned to the edge of the drawing
@@ -246,38 +360,14 @@ function MiniCourt({ frames, videoRef }) {
             clamp(y, -MAP_PAD, HALF_L + MAP_PAD)
         );
 
-        const drawCourt = () => {
-            ctx.clearRect(0, 0, width, height);
-            ctx.fillStyle = "#1f6b3b";
-            ctx.fillRect(0, 0, width, height);
-
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 2;
-            for (const [x1, y1, x2, y2] of COURT_LINES) {
-                const [ax, ay] = px(x1, y1);
-                const [bx, by] = px(x2, y2);
-                ctx.beginPath();
-                ctx.moveTo(ax, ay);
-                ctx.lineTo(bx, by);
-                ctx.stroke();
-            }
-
-            // The net
-            const [nx1, ny] = px(-0.2, 0);
-            const [nx2] = px(COURT_W + 0.2, 0);
-            ctx.strokeStyle = "#c8c8c8";
-            ctx.lineWidth = 4;
-            ctx.beginPath();
-            ctx.moveTo(nx1, ny);
-            ctx.lineTo(nx2, ny);
-            ctx.stroke();
-            ctx.fillStyle = "#ffffff";
-            ctx.font = "12px sans-serif";
-            ctx.fillText("net", 6, ny - 6);
-        };
-
         let request = 0;
         let lastTime = -1;
+
+        // the pixel font may still be loading the first time: repaint once it is there
+        document.fonts?.ready.then(() => {
+            paintBase();
+            lastTime = -1;
+        });
 
         const draw = () => {
             const video = videoRef.current;
@@ -285,17 +375,19 @@ function MiniCourt({ frames, videoRef }) {
 
             if (time !== lastTime) {
                 lastTime = time;
-                drawCourt();
+                ctx.drawImage(base, 0, 0);
 
                 const index = findRecord(frames, time);
 
                 // Tails
                 if (index >= 0) {
+                    ctx.lineCap = "round";
+                    ctx.lineJoin = "round";
                     for (const [id, points] of trailsUntil(frames, index, time)) {
                         if (points.length < 2) continue;
                         ctx.strokeStyle = colourFor(id);
-                        ctx.globalAlpha = 0.5;
-                        ctx.lineWidth = 3;
+                        ctx.globalAlpha = 0.55;
+                        ctx.lineWidth = 3 * k;
                         ctx.beginPath();
                         points.forEach((p, n) => {
                             const [x, y] = pxClamped(p.x, p.y);
@@ -310,21 +402,31 @@ function MiniCourt({ frames, videoRef }) {
                 // Players
                 for (const p of playersAt(frames, index, time)) {
                     const [x, y] = pxClamped(p.x, p.y);
-                    ctx.fillStyle = "#000000";
+                    const colour = colourFor(p.id);
+
+                    ctx.globalAlpha = 0.3;
+                    ctx.strokeStyle = colour;
+                    ctx.lineWidth = 2 * k;
                     ctx.beginPath();
-                    ctx.arc(x, y, 8, 0, 2 * Math.PI);
+                    ctx.arc(x, y, 13 * k, 0, 2 * Math.PI);
+                    ctx.stroke();
+                    ctx.globalAlpha = 1;
+
+                    ctx.fillStyle = "#0a1128";
+                    ctx.beginPath();
+                    ctx.arc(x, y, 8 * k, 0, 2 * Math.PI);
                     ctx.fill();
-                    ctx.fillStyle = colourFor(p.id);
+                    ctx.fillStyle = colour;
                     ctx.beginPath();
-                    ctx.arc(x, y, 6, 0, 2 * Math.PI);
+                    ctx.arc(x, y, 6 * k, 0, 2 * Math.PI);
                     ctx.fill();
 
-                    ctx.font = "bold 12px sans-serif";
-                    ctx.lineWidth = 3;
-                    ctx.strokeStyle = "#000000";
-                    ctx.strokeText(`P${p.id}`, x + 10, y + 4);
-                    ctx.fillStyle = "#ffffff";
-                    ctx.fillText(`P${p.id}`, x + 10, y + 4);
+                    ctx.font = `${Math.round(8 * k)}px ${FONT_PIXEL}`;
+                    ctx.lineWidth = 4 * k;
+                    ctx.strokeStyle = "#0a1128";
+                    ctx.strokeText(`P${p.id}`, x + 12 * k, y + 4 * k);
+                    ctx.fillStyle = "#f4f9ff";
+                    ctx.fillText(`P${p.id}`, x + 12 * k, y + 4 * k);
                 }
             }
 
@@ -334,9 +436,9 @@ function MiniCourt({ frames, videoRef }) {
         draw();
         return () => cancelAnimationFrame(request);
 
-    }, [frames, videoRef, width, height]);
+    }, [frames, videoRef]);
 
-    return <canvas ref={canvasRef} width={width} height={height} style={{ maxWidth: "100%" }} />;
+    return <canvas ref={canvasRef} width={MAP_W} height={MAP_H} />;
 }
 
 // Where one player spent time on the court (net at the top)
@@ -347,57 +449,78 @@ function CourtHeatmap({ frames, playerId }) {
     useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas || playerId === null) return;
-
         const ctx = canvas.getContext("2d");
-        const S = 50;           // pixels per metre
-        const CELL = 0.25;      // heatmap cell size in metres
-        const cols = Math.ceil(COURT_W / CELL);
-        const rows = Math.ceil(HALF_L / CELL);
-        const grid = new Array(cols * rows).fill(0);
-        let max = 0;
 
-        for (const frame of frames) {
-            for (const p of frame.players) {
-                if (p.id !== playerId) continue;
-                const cx = Math.floor(p.x / CELL);
-                const cy = Math.floor(p.y / CELL);
-                if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
-                const i = cy * cols + cx;
-                grid[i] += 1;
-                if (grid[i] > max) max = grid[i];
-            }
-        }
+        const draw = () => {
+            const cols = Math.ceil(COURT_W / HEAT_CELL);
+            const rows = Math.ceil(HALF_L / HEAT_CELL);
+            const grid = new Array(cols * rows).fill(0);
+            let max = 0;
 
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = "#1f6b3b";
-        ctx.fillRect(0, 0, COURT_W * S, HALF_L * S);
-
-        if (max > 0) {
-            for (let cy = 0; cy < rows; cy++) {
-                for (let cx = 0; cx < cols; cx++) {
-                    const count = grid[cy * cols + cx];
-                    if (!count) continue;
-                    ctx.fillStyle = `rgba(255, 90, 20, ${Math.sqrt(count / max)})`;
-                    ctx.fillRect(cx * CELL * S, cy * CELL * S, CELL * S, CELL * S);
+            for (const frame of frames) {
+                for (const p of frame.players) {
+                    if (p.id !== playerId) continue;
+                    const cx = Math.floor(p.x / HEAT_CELL);
+                    const cy = Math.floor(p.y / HEAT_CELL);
+                    if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) continue;
+                    const i = cy * cols + cx;
+                    grid[i] += 1;
+                    if (grid[i] > max) max = grid[i];
                 }
             }
-        }
 
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 2;
-        for (const [x1, y1, x2, y2] of COURT_LINES) {
-            ctx.beginPath();
-            ctx.moveTo(x1 * S, y1 * S);
-            ctx.lineTo(x2 * S, y2 * S);
-            ctx.stroke();
-        }
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "12px sans-serif";
-        ctx.fillText("net", 4, 14);
+            paintFloor(ctx, HEAT_S, HEAT_PAD);
+
+            if (max > 0) {
+                for (let cy = 0; cy < rows; cy++) {
+                    for (let cx = 0; cx < cols; cx++) {
+                        const count = grid[cy * cols + cx];
+                        if (!count) continue;
+                        ctx.fillStyle = heatColour(Math.sqrt(count / max));
+                        ctx.fillRect(
+                            (HEAT_PAD + cx * HEAT_CELL) * HEAT_S,
+                            (HEAT_PAD + cy * HEAT_CELL) * HEAT_S,
+                            HEAT_CELL * HEAT_S,
+                            HEAT_CELL * HEAT_S
+                        );
+                    }
+                }
+            }
+
+            paintMarkings(ctx, HEAT_S, HEAT_PAD, false);
+        };
+
+        draw();
 
     }, [frames, playerId]);
 
-    return <canvas ref={canvasRef} width={COURT_W * 50} height={HALF_L * 50} />;
+    return <canvas ref={canvasRef} width={HEAT_W} height={HEAT_H} />;
+}
+
+// Front / mid / rear split as one coloured bar
+function ZoneBar({ zones }) {
+    const parts = [["front", "Front"], ["mid", "Mid"], ["rear", "Rear"]];
+    return (
+        <div className="ga-zones">
+            <div className="ga-zonebar">
+                {parts.map(([key, label]) => (
+                    <span
+                        key={key}
+                        className={`ga-zone ga-zone--${key}`}
+                        style={{ flexGrow: zones[key] }}
+                        title={`${label} ${Math.round(zones[key] * 100)}%`}
+                    />
+                ))}
+            </div>
+            <div className="ga-zonekey">
+                {parts.map(([key, label]) => (
+                    <span key={key} className={`is-${key}`}>
+                        {label} {Math.round(zones[key] * 100)}%
+                    </span>
+                ))}
+            </div>
+        </div>
+    );
 }
 
 function toCsv(frames) {
@@ -420,15 +543,26 @@ function saveBlob(name, blob) {
     setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-// Everything shown for one analysed video: original video + overlay, minimap, tables, exports
-function ResultViewer({ item, data }) {
+/* -------------------------------------------------------- results view --- */
+
+// Two snapping pages drawn on top of the grass:
+//   1. court map | video with the inference + heatmap
+//   2. player stats and exports
+function ResultStage({ item, data, leaving }) {
 
     const videoRef = useRef(null);
+    const pagesRef = useRef(null);
+    const liveRef = useRef(null);
+    const statsRef = useRef(null);
+
     const [videoUrl, setVideoUrl] = useState("");
     const [videoError, setVideoError] = useState("");
+    const [page, setPage] = useState(0);
 
     const players = data.summary.players;
+    const warnings = data.warnings ?? [];
     const [playerId, setPlayerId] = useState(players.length > 0 ? players[0].id : null);
+    const selected = players.find(p => p.id === playerId) ?? players[0] ?? null;
 
     const [showDetections, setShowDetections] = useState(true);
     const [showPlayers, setShowPlayers] = useState(true);
@@ -438,6 +572,8 @@ function ResultViewer({ item, data }) {
     const [exportError, setExportError] = useState("");
 
     const baseName = item.file.name.replace(/\.[^.]+$/, "");
+    const [frameW, frameH] = data.frame_size;
+    const duration = data.frames.length > 0 ? data.frames[data.frames.length - 1].t : 0;
 
     // The video is played from the file the person uploaded: nothing comes back from the server
     useEffect(() => {
@@ -445,6 +581,76 @@ function ResultViewer({ item, data }) {
         setVideoUrl(url);
         return () => URL.revokeObjectURL(url);
     }, [item.file]);
+
+    // Snap between the pages only when the stats page fits on one screen
+    const [canSnap, setCanSnap] = useState(false);
+
+    useEffect(() => {
+        const pages = pagesRef.current;
+        const stats = statsRef.current;
+        if (!pages || !stats) return undefined;
+
+        const measure = () => setCanSnap(stats.offsetHeight <= pages.clientHeight + 1);
+        measure();
+
+        const observer = new ResizeObserver(measure);
+        observer.observe(pages);
+        observer.observe(stats);
+        return () => observer.disconnect();
+    }, []);
+
+    // Which page is in view (drives the pager dots)
+    const handleScroll = () => {
+        const pages = pagesRef.current;
+        const stats = statsRef.current;
+        if (!pages || !stats) return;
+        setPage(stats.offsetTop - pages.scrollTop < pages.clientHeight * 0.5 ? 1 : 0);
+    };
+
+    const goTo = (index) => {
+        const pages = pagesRef.current;
+        const target = [liveRef, statsRef][index].current;
+        if (pages && target) pages.scrollTo({ top: target.offsetTop, behavior: "smooth" });
+    };
+
+    const showHeatmapFor = (id) => {
+        setPlayerId(id);
+        goTo(0);
+    };
+
+    // Divider between the court map and the right column
+    const gridRef = useRef(null);
+    const [split, setSplit] = useState(SPLIT_DEFAULT);
+    const [dragging, setDragging] = useState(false);
+
+    const moveSplit = (clientX) => {
+        const grid = gridRef.current;
+        if (!grid) return;
+        const rect = grid.getBoundingClientRect();
+        const usable = rect.width - SPLIT_GUTTER;
+        setSplit(clamp((clientX - rect.left - SPLIT_GUTTER / 2) / usable, SPLIT_MIN, SPLIT_MAX));
+    };
+
+    const handleSplitDown = (event) => {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setDragging(true);
+        moveSplit(event.clientX);
+    };
+
+    const handleSplitMove = (event) => {
+        if (dragging) moveSplit(event.clientX);
+    };
+
+    const handleSplitKey = (event) => {
+        const step = event.shiftKey ? 0.06 : 0.025;
+        if (event.key === "ArrowLeft") setSplit(v => clamp(v - step, SPLIT_MIN, SPLIT_MAX));
+        else if (event.key === "ArrowRight") setSplit(v => clamp(v + step, SPLIT_MIN, SPLIT_MAX));
+        else if (event.key === "Home") setSplit(SPLIT_MIN);
+        else if (event.key === "End") setSplit(SPLIT_MAX);
+        else if (event.key === "Enter") setSplit(SPLIT_DEFAULT);
+        else return;
+        event.preventDefault();
+    };
 
     // Draw the stored annotations onto the video on the server. No detection is run again.
     const handleExport = async () => {
@@ -494,161 +700,356 @@ function ResultViewer({ item, data }) {
         }
     };
 
+    const toggles = [
+        ["Detections", showDetections, setShowDetections],
+        ["Players", showPlayers, setShowPlayers],
+        ["Court lines", showCourt, setShowCourt],
+    ];
+
     return (
-        <div>
+        <div className={`ga-stage ${leaving ? "is-leaving" : ""}`}>
 
-            <h3>Results for {item.file.name}</h3>
+            <div
+                className={`ga-pages ${canSnap ? "is-snap" : ""}`}
+                ref={pagesRef}
+                onScroll={handleScroll}
+            >
 
-            <p>
-                Court found in {data.calibration.frames_used} of {data.calibration.frames_tried} sampled
-                frames, line match {Math.round(data.calibration.quality * 100)}%.
-            </p>
+                {/* ------------------------------------------- page 1 */}
+                <section className="ga-page ga-page--live" ref={liveRef} aria-label="Live analysis">
 
-            {data.warnings.map((warning, i) => (
-                <p key={i} style={{ color: "darkorange" }}>Warning: {warning}</p>
-            ))}
+                    <div
+                        ref={gridRef}
+                        className={`ga-live-grid ${dragging ? "is-dragging" : ""}`}
+                        style={{ "--l": `${split * 1000}fr`, "--r": `${(1 - split) * 1000}fr` }}
+                    >
 
-            <p>
-                <label>
-                    <input type="checkbox" checked={showDetections}
-                           onChange={(e) => setShowDetections(e.target.checked)} />
-                    {" "}Detections
-                </label>
-                {" "}
-                <label>
-                    <input type="checkbox" checked={showPlayers}
-                           onChange={(e) => setShowPlayers(e.target.checked)} />
-                    {" "}Players
-                </label>
-                {" "}
-                <label>
-                    <input type="checkbox" checked={showCourt}
-                           onChange={(e) => setShowCourt(e.target.checked)} />
-                    {" "}Court lines
-                </label>
-            </p>
+                        {/* LEFT: court lines + estimated player positions, straight on the grass */}
+                        <section className="ga-court" style={{ "--i": 0 }} aria-label="Court map">
 
-            {/* The original video with the analysis drawn on top, and the live top-down court */}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 16, alignItems: "flex-start" }}>
+                            <div className="ga-fit ga-fit--court">
+                                <div className="ga-fit-box ga-fit-box--court" style={{ "--ar": MAP_W / MAP_H }}>
+                                    <MiniCourt frames={data.frames} videoRef={videoRef} />
+                                </div>
+                            </div>
 
-                <div style={{ position: "relative", width: 640, maxWidth: "100%" }}>
-                    <video
-                        ref={videoRef}
-                        src={videoUrl || undefined}
-                        controls
-                        style={{ display: "block", width: "100%" }}
-                        onError={(e) =>
-                            setVideoError(
-                                MEDIA_ERRORS[e.currentTarget.error?.code] ||
-                                "The video could not be played."
-                            )
-                        }
-                    />
-                    <VideoOverlay
-                        data={data}
-                        videoRef={videoRef}
-                        showDetections={showDetections}
-                        showPlayers={showPlayers}
-                        showCourt={showCourt}
-                    />
-                </div>
+                            <div className="ga-court-caption">
+                                <span>Net at the top, in metres</span>
+                                <div className="ga-keys">
+                                    {players.map(p => (
+                                        <span key={p.id} className="ga-key" style={{ "--pc": colourFor(p.id) }}>
+                                            <i />P{p.id}
+                                        </span>
+                                    ))}
+                                </div>
+                            </div>
 
-                <div>
-                    <MiniCourt frames={data.frames} videoRef={videoRef} />
-                    <p style={{ fontSize: 12, margin: "4px 0 0" }}>
-                        Court position in metres, net at the top. It follows the video.
-                    </p>
-                </div>
+                        </section>
+
+                        {/* MIDDLE: drag to trade court map space for video + heatmap space */}
+                        <div
+                            className="ga-split"
+                            role="separator"
+                            aria-orientation="vertical"
+                            aria-label="Resize the court map and the video"
+                            aria-valuemin={Math.round(SPLIT_MIN * 100)}
+                            aria-valuemax={Math.round(SPLIT_MAX * 100)}
+                            aria-valuenow={Math.round(split * 100)}
+                            tabIndex={0}
+                            title="Drag to resize · double-click to reset"
+                            onPointerDown={handleSplitDown}
+                            onPointerMove={handleSplitMove}
+                            onPointerUp={() => setDragging(false)}
+                            onLostPointerCapture={() => setDragging(false)}
+                            onDoubleClick={() => setSplit(SPLIT_DEFAULT)}
+                            onKeyDown={handleSplitKey}
+                        >
+                        </div>
+
+                        {/* RIGHT: video with inference, heatmap underneath */}
+                        <div className="ga-col">
+
+                            <section className="ga-card ga-card--video" style={{ "--i": 1 }}>
+
+                                <span className="ga-tag">Live analysis</span>
+
+                                <div className="ga-card-head">
+                                    <span className="ga-card-sub" title={item.file.name}>{item.file.name}</span>
+                                    <div className="ga-chips">
+                                        {toggles.map(([label, on, set]) => (
+                                            <button
+                                                key={label}
+                                                type="button"
+                                                className={`ga-chip ${on ? "is-on" : ""}`}
+                                                aria-pressed={on}
+                                                onClick={() => set(!on)}
+                                            >
+                                                {label}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+
+                                <div className="ga-fit">
+                                    <div className="ga-fit-box ga-fit-box--video" style={{ "--ar": frameW / frameH }}>
+                                        <video
+                                            ref={videoRef}
+                                            src={videoUrl || undefined}
+                                            controls
+                                            autoPlay
+                                            muted
+                                            playsInline
+                                            onError={(e) =>
+                                                setVideoError(
+                                                    MEDIA_ERRORS[e.currentTarget.error?.code] ||
+                                                    "The video could not be played."
+                                                )
+                                            }
+                                        />
+                                        <VideoOverlay
+                                            data={data}
+                                            videoRef={videoRef}
+                                            showDetections={showDetections}
+                                            showPlayers={showPlayers}
+                                            showCourt={showCourt}
+                                        />
+                                    </div>
+                                </div>
+
+                                {videoError && <p className="ga-note ga-note--error">{videoError}</p>}
+
+                            </section>
+
+                            <section className="ga-card ga-card--heat ga-card--hot" style={{ "--i": 2 }}>
+
+                                <span className="ga-tag">Heatmap</span>
+
+                                {!selected ? (
+
+                                    <div className="ga-empty">
+                                        <p>No players were tracked on the court.</p>
+                                    </div>
+
+                                ) : (
+
+                                    <>
+                                        <div className="ga-card-head">
+                                            <span className="ga-card-sub">Where time was spent</span>
+                                            <div className="ga-chips">
+                                                {players.map(p => (
+                                                    <button
+                                                        key={p.id}
+                                                        type="button"
+                                                        className={`ga-chip ${playerId === p.id ? "is-on" : ""}`}
+                                                        style={{ "--pc": colourFor(p.id) }}
+                                                        aria-pressed={playerId === p.id}
+                                                        onClick={() => setPlayerId(p.id)}
+                                                    >
+                                                        P{p.id}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+
+                                        <div className="ga-heat-body">
+
+                                            <div className="ga-fit-box ga-fit-box--heat" style={{ "--ar": HEAT_W / HEAT_H }}>
+                                                <CourtHeatmap frames={data.frames} playerId={selected.id} />
+                                            </div>
+
+                                            <div className="ga-heat-side" style={{ "--pc": colourFor(selected.id) }}>
+                                                <div className="ga-mini">
+                                                    <span>Distance</span><b>{selected.distance_m} m</b>
+                                                </div>
+                                                <div className="ga-mini">
+                                                    <span>Avg speed</span><b>{selected.avg_speed_mps} m/s</b>
+                                                </div>
+                                                <div className="ga-mini">
+                                                    <span>Peak speed</span><b>{selected.peak_speed_mps} m/s</b>
+                                                </div>
+                                                <ZoneBar zones={selected.zones} />
+                                                <div className="ga-ramp">
+                                                    <span>Less</span><i /><span>More</span>
+                                                </div>
+                                            </div>
+
+                                        </div>
+                                    </>
+
+                                )}
+
+                            </section>
+
+                        </div>
+
+                    </div>
+
+                    <button type="button" className="ga-hint" onClick={() => goTo(1)}>
+                        Player stats
+                    </button>
+
+                </section>
+
+                {/* ------------------------------------------- page 2 */}
+                <section className="ga-page ga-page--stats" ref={statsRef} aria-label="Player stats">
+
+                    <div className="ga-stats">
+                        <section className="ga-card ga-card--stats" style={{ "--i": 0 }}>
+
+                            <span className="ga-tag">Step 3 · Results</span>
+
+                            <div className="ga-summary">
+                                <div className="ga-stat">
+                                    <span className="ga-stat-label">Players</span>
+                                    <span className="ga-stat-value">{players.length}</span>
+                                    <span className="ga-stat-sub">tracked on court</span>
+                                </div>
+                                <div className="ga-stat">
+                                    <span className="ga-stat-label">Court found</span>
+                                    <span className="ga-stat-value">
+                                        {data.calibration.frames_used}/{data.calibration.frames_tried}
+                                    </span>
+                                    <span className="ga-stat-sub">sampled frames</span>
+                                </div>
+                                <div className="ga-stat">
+                                    <span className="ga-stat-label">Line match</span>
+                                    <span className="ga-stat-value">
+                                        {Math.round(data.calibration.quality * 100)}%
+                                    </span>
+                                    <span className="ga-stat-sub">court fit quality</span>
+                                </div>
+                                <div className="ga-stat">
+                                    <span className="ga-stat-label">Frames</span>
+                                    <span className="ga-stat-value">{data.frames.length}</span>
+                                    <span className="ga-stat-sub">analysed</span>
+                                </div>
+                                <div className="ga-stat">
+                                    <span className="ga-stat-label">Length</span>
+                                    <span className="ga-stat-value">{duration.toFixed(1)} s</span>
+                                    <span className="ga-stat-sub">of video</span>
+                                </div>
+                            </div>
+
+                            {warnings.map((warning, i) => (
+                                <p key={i} className="ga-note ga-note--warn">Warning: {warning}</p>
+                            ))}
+
+                            <h2 className="ga-sec">Players</h2>
+
+                            {players.length === 0 ? (
+
+                                <div className="ga-empty">
+                                    <p>No players were tracked on the court.</p>
+                                </div>
+
+                            ) : (
+
+                                <div className="ga-players">
+                                    {players.map(p => (
+                                        <article
+                                            key={p.id}
+                                            className={`ga-player ${playerId === p.id ? "is-selected" : ""}`}
+                                            style={{ "--pc": colourFor(p.id) }}
+                                        >
+                                            <div className="ga-player-head">
+                                                <h3>Player {p.id}</h3>
+                                                <button
+                                                    type="button"
+                                                    className="ga-view"
+                                                    onClick={() => showHeatmapFor(p.id)}
+                                                >
+                                                    Heatmap
+                                                </button>
+                                            </div>
+
+                                            <dl className="ga-kv">
+                                                <div>
+                                                    <dt>Distance</dt>
+                                                    <dd>{p.distance_m} <small>m</small></dd>
+                                                </div>
+                                                <div>
+                                                    <dt>Avg speed</dt>
+                                                    <dd>{p.avg_speed_mps} <small>m/s</small></dd>
+                                                </div>
+                                                <div>
+                                                    <dt>Peak speed</dt>
+                                                    <dd>{p.peak_speed_mps} <small>m/s</small></dd>
+                                                </div>
+                                            </dl>
+
+                                            <ZoneBar zones={p.zones} />
+                                        </article>
+                                    ))}
+                                </div>
+
+                            )}
+
+                            <h2 className="ga-sec">Export</h2>
+
+                            <div className="ga-exports">
+                                <button
+                                    type="button"
+                                    className={`ga-analyse ${exporting ? "is-busy" : ""}`}
+                                    onClick={handleExport}
+                                    disabled={exporting}
+                                >
+                                    {exporting ? "Rendering video..." : "Annotated video (.mp4)"}
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ga-analyse"
+                                    onClick={() => saveBlob(`${baseName}_positions.csv`,
+                                                            new Blob([toCsv(data.frames)], { type: "text/csv" }))}
+                                >
+                                    Positions (.csv)
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ga-analyse"
+                                    onClick={() => saveBlob(`${baseName}_analysis.json`,
+                                                            new Blob([JSON.stringify(data, null, 2)],
+                                                                     { type: "application/json" }))}
+                                >
+                                    All data (.json)
+                                </button>
+                            </div>
+
+                            <p className="ga-fineprint">
+                                The video uses the layers switched on above the video. Detection is not run again.
+                            </p>
+
+                            {exportError && <p className="ga-note ga-note--error">{exportError}</p>}
+
+                        </section>
+                    </div>
+
+                    <button type="button" className="ga-hint ga-hint--up" onClick={() => goTo(0)}>
+                        Back to video
+                    </button>
+
+                </section>
 
             </div>
 
-            {videoError && <p style={{ color: "crimson" }}>{videoError}</p>}
-
-            <p>
-                <button onClick={handleExport} disabled={exporting}>
-                    {exporting ? "Rendering video..." : "Download annotated video (.mp4)"}
-                </button>
-                {" "}
-                <span style={{ fontSize: 12 }}>
-                    Uses the layers ticked above. The detections are not run again.
-                </span>
-            </p>
-
-            {exportError && <p style={{ color: "crimson" }}>{exportError}</p>}
-
-            <h3>Players</h3>
-
-            {players.length === 0 ? (
-
-                <p>No players were tracked on the court.</p>
-
-            ) : (
-
-                <div>
-
-                    <table>
-                        <thead>
-                            <tr>
-                                <th>Player</th>
-                                <th>Distance (m)</th>
-                                <th>Avg speed (m/s)</th>
-                                <th>Peak speed (m/s)</th>
-                                <th>Front</th>
-                                <th>Mid</th>
-                                <th>Rear</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {players.map(p => (
-                                <tr key={p.id}>
-                                    <td>
-                                        <label>
-                                            <input
-                                                type="radio"
-                                                name={`heatmap-player-${item.id}`}
-                                                checked={playerId === p.id}
-                                                onChange={() => setPlayerId(p.id)}
-                                            />
-                                            {" "}
-                                            <span style={{ color: colourFor(p.id) }}>&#9679;</span>
-                                            {" "}P{p.id}
-                                        </label>
-                                    </td>
-                                    <td>{p.distance_m}</td>
-                                    <td>{p.avg_speed_mps}</td>
-                                    <td>{p.peak_speed_mps}</td>
-                                    <td>{Math.round(p.zones.front * 100)}%</td>
-                                    <td>{Math.round(p.zones.mid * 100)}%</td>
-                                    <td>{Math.round(p.zones.rear * 100)}%</td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-
-                    <h3>Where P{playerId} spent time</h3>
-
-                    <CourtHeatmap frames={data.frames} playerId={playerId} />
-
-                </div>
-
-            )}
-
-            <p>
-                <button onClick={() => saveBlob(`${baseName}_positions.csv`,
-                                                new Blob([toCsv(data.frames)], { type: "text/csv" }))}>
-                    Download positions (.csv)
-                </button>
-                {" "}
-                <button onClick={() => saveBlob(`${baseName}_analysis.json`,
-                                                new Blob([JSON.stringify(data, null, 2)],
-                                                         { type: "application/json" }))}>
-                    Download all data (.json)
-                </button>
-            </p>
+            <nav className="ga-pager" aria-label="Result pages">
+                {["Live analysis", "Player stats"].map((label, index) => (
+                    <button
+                        key={label}
+                        type="button"
+                        className={page === index ? "is-on" : ""}
+                        aria-label={label}
+                        aria-current={page === index}
+                        title={label}
+                        onClick={() => goTo(index)}
+                    />
+                ))}
+            </nav>
 
         </div>
     );
 }
+
+/* ----------------------------------------------------------- the page --- */
 
 export default function Analysis() {
 
@@ -659,14 +1060,49 @@ export default function Analysis() {
     const [error, setError] = useState("");
     const [activeId, setActiveId] = useState(null);
 
+    // "results" = the grass is up. stageMounted / leaving drive the content drawn on top of it.
+    const [mode, setMode] = useState("list");
+    const [stageMounted, setStageMounted] = useState(false);
+    const [leaving, setLeaving] = useState(false);
+    const timers = useRef([]);
+
+    const clearTimers = () => {
+        timers.current.forEach(clearTimeout);
+        timers.current = [];
+    };
+
+    useEffect(() => clearTimers, []);
+
+    const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    // Grass slides up, then the results fade in on top of it
+    const openResults = (id) => {
+        clearTimers();
+        setActiveId(id);
+        setLeaving(false);
+        setMode("results");
+        timers.current.push(setTimeout(() => setStageMounted(true), reducedMotion() ? 0 : COVER_MS));
+    };
+
+    // Results fade out, then the grass slides back down
+    const closeResults = () => {
+        if (leaving) return;
+        clearTimers();
+        setLeaving(true);
+        timers.current.push(setTimeout(() => {
+            setStageMounted(false);
+            setLeaving(false);
+            setMode("list");
+        }, reducedMotion() ? 0 : LEAVE_MS));
+    };
+
     // Only display videos
     const videos = files.filter(item =>
         item.file.type.startsWith("video/")
     );
 
-    // Show the clicked video, otherwise the first one that already has a result
-    const shownId = activeId ?? videos.find(item => results[item.id])?.id ?? null;
-    const shown = videos.find(item => item.id === shownId);
+    const shown = videos.find(item => item.id === activeId);
+    const shownData = shown ? results[shown.id] : null;
 
     // The ONLY inference: send the video, get the JSON back. The video is played from the
     // local file and everything on top of it is drawn from the JSON.
@@ -693,8 +1129,8 @@ export default function Analysis() {
             const data = await response.json();
 
             saveResult(item.id, data);       // kept in FileContext: leaving the page keeps it
-            setActiveId(item.id);
-            setStatus("Done.");
+            setStatus("");
+            openResults(item.id);            // the grass slides up and the results appear
 
         } catch (err) {
 
@@ -717,7 +1153,16 @@ export default function Analysis() {
     };
 
     return (
-        <AnalysisShell busy={loadingId !== null}>
+        <AnalysisShell
+            busy={loadingId !== null}
+            covered={mode === "results"}
+            onBack={closeResults}
+            overlay={
+                stageMounted && shown && shownData
+                    ? <ResultStage key={shown.id} item={shown} data={shownData} leaving={leaving} />
+                    : null
+            }
+        >
 
             <section className="ga-panel">
 
@@ -747,7 +1192,7 @@ export default function Analysis() {
                             return (
                                 <li
                                     key={item.id}
-                                    className={`ga-tile ${shownId === item.id && results[item.id] ? "is-active" : ""}`}
+                                    className={`ga-tile ${activeId === item.id && results[item.id] ? "is-active" : ""}`}
                                 >
                                     <VideoThumb file={item.file} />
 
@@ -762,7 +1207,11 @@ export default function Analysis() {
 
                                     <div className="ga-tile-actions">
                                         {results[item.id] && (
-                                            <button className="ga-view" onClick={() => setActiveId(item.id)}>
+                                            <button
+                                                className="ga-view"
+                                                onClick={() => openResults(item.id)}
+                                                disabled={loadingId !== null}
+                                            >
                                                 View results
                                             </button>
                                         )}
@@ -787,12 +1236,6 @@ export default function Analysis() {
                 {error && <p className="ga-note ga-note--error">{error}</p>}
 
             </section>
-
-            {shown && results[shown.id] && (
-                <div className="ga-results">
-                    <ResultViewer key={shown.id} item={shown} data={results[shown.id]} />
-                </div>
-            )}
 
         </AnalysisShell>
     );

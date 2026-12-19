@@ -1,0 +1,872 @@
+/* =========================================================================
+   GOODMINTON results view  (loaded AFTER Analysis.css, same ga- prefix)
+   - the front grass slides up and fills the screen
+   - page 1: court map | video + heatmap     page 2: player stats + exports
+   Uses the variables defined on .ga-scene in Analysis.css.
+   ========================================================================= */
+
+.ga-stage,
+.ga-stage *,
+.ga-stage *::before,
+.ga-stage *::after {
+  box-sizing: border-box;
+}
+
+/* ------------------------------------------------- grass curtain -------- */
+
+/* At rest the curtain sits just below the screen with its bush edge poking up,
+   exactly where the old front bushes were. Covered, it fills the whole scene. */
+.ga-curtain {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #2c8c3f;               /* same green as the bottom rows of the bush tile */
+  transform: translateY(100%);
+  transition: transform 1.2s cubic-bezier(0.65, 0, 0.35, 1);
+  will-change: transform;
+  pointer-events: none;
+}
+
+.ga-scene.is-covered .ga-curtain {
+  transform: translateY(0);
+}
+
+.ga-curtain .ga-curtain-edge {
+  bottom: 100%;                      /* sits on top of the fill and rides up with it */
+}
+
+/* the green deepens once it has covered everything */
+.ga-curtain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    #2c8c3f 0%,
+    #1f6e3a 18%,
+    #145030 55%,
+    #0c301e 100%
+  );
+  opacity: 0;
+  transition: opacity 0.4s ease;
+}
+
+.ga-scene.is-covered .ga-curtain::before {
+  opacity: 1;
+  transition: opacity 1s ease 0.35s;
+}
+
+/* scanlines (same as the sky) + little pixel grass tufts */
+.ga-curtain::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 0 2px, transparent 2px 5px),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' shape-rendering='crispEdges'%3E%3Cg fill='%2352c24b' fill-opacity='.16'%3E%3Cpath d='M12 30h3v-6h3v6h3v3h-9z'/%3E%3Cpath d='M78 74h3v-6h3v6h3v3h-9z'/%3E%3Cpath d='M44 104h3v-6h3v6h3v3h-9z'/%3E%3Cpath d='M100 20h3v-6h3v6h3v3h-9z'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: auto, 120px 120px;
+  image-rendering: pixelated;
+}
+
+/* the video list goes away once the grass has covered it */
+.ga-main {
+  visibility: visible;
+  transition: visibility 0s;
+}
+
+.ga-scene.is-covered .ga-main {
+  visibility: hidden;
+  pointer-events: none;
+  transition: visibility 0s linear 1.25s;
+}
+
+/* backend status plate: fades out for the results view */
+.ga-status {
+  transition: opacity 0.3s ease, transform 0.3s ease, visibility 0s linear 0s;
+}
+
+.ga-status.is-hidden {
+  opacity: 0;
+  transform: translateX(-14px);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.3s ease, transform 0.3s ease, visibility 0s linear 0.3s;
+}
+
+/* ------------------------------------------------------- stage ---------- */
+
+.ga-stage {
+  position: absolute;
+  z-index: 5;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: var(--header-h);
+  font-family: var(--font-body);
+  font-size: 20px;
+  color: var(--white);
+  animation: ga-stage-in 0.5s ease backwards;
+  transition: opacity 0.35s ease;
+}
+
+.ga-stage.is-leaving {
+  opacity: 0;
+}
+
+.ga-stage h2,
+.ga-stage h3 {
+  font-weight: normal;
+}
+
+.ga-pages {
+  position: relative;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+  scroll-snap-type: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cyan) var(--navy-deep);
+}
+
+.ga-pages::-webkit-scrollbar { width: 10px; }
+.ga-pages::-webkit-scrollbar-track { background: var(--navy-deep); }
+.ga-pages::-webkit-scrollbar-thumb { background: var(--cyan); }
+
+.ga-page {
+  position: relative;
+  min-height: 100%;
+  scroll-snap-align: start;
+  padding: 38px clamp(28px, 5vw, 64px) 42px clamp(16px, 5vw, 64px);
+}
+
+/* One scrollbar only. The pages snap in place when the screen is big enough for a whole page
+   AND the stats page fits on one screen (Analysis.jsx adds .is-snap after measuring).
+   Otherwise they scroll freely: a snap area taller than the screen pulls you back to its top. */
+@media (min-width: 981px) and (min-height: 762px) {
+  .ga-pages.is-snap { scroll-snap-type: y mandatory; }
+}
+
+/* ------------------------------------------------------- page 1 --------- */
+
+@media (min-width: 981px) {
+  .ga-page--live { height: max(100%, 680px); }
+}
+
+.ga-live-grid {
+  --l: 1fr;
+  --r: 1fr;
+  height: 100%;
+  max-width: 1400px;
+  margin: 0 auto;
+  display: grid;
+  /* court map | draggable divider | video + heatmap */
+  grid-template-columns: minmax(0, var(--l)) 40px minmax(0, var(--r));
+  gap: 0;
+}
+
+.ga-live-grid.is-dragging {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* the court map has no card: it lies directly on the grass */
+.ga-court {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: ga-rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 110ms + 80ms);
+}
+
+/* hard pixel shadow, like the racket on the upload page */
+.ga-fit-box--court canvas {
+  filter: drop-shadow(6px 6px 0 rgba(4, 22, 12, 0.4));
+}
+
+.ga-court-caption {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 18px;
+  padding-top: 14px;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: #d7f5df;
+  text-shadow: 0 2px 0 rgba(4, 22, 12, 0.7);
+}
+
+.ga-court-caption .ga-keys {
+  justify-content: center;
+  gap: 14px;
+}
+
+.ga-court-caption .ga-key {
+  color: var(--white);
+}
+
+/* divider: just a dashed line; the whole 40px gutter is the drag area */
+.ga-split {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.ga-split::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 50%;
+  border-left: 4px dashed rgba(244, 249, 255, 0.4);
+  transform: translateX(-2px);
+  transition: border-color 0.1s steps(2);
+}
+
+.ga-split:hover::before,
+.ga-live-grid.is-dragging .ga-split::before {
+  border-left-color: var(--cyan);
+}
+
+.ga-split:focus-visible::before {
+  border-left-color: #fff;
+}
+
+.ga-col {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+.ga-col .ga-card--video { flex: 1.25 1 0; }
+.ga-col .ga-card--heat  { flex: 1 1 0; }
+
+/* ---------------------------------------------------------- cards ------- */
+
+.ga-card {
+  --edge: var(--cyan);
+  --glow: rgba(63, 224, 255, 0.22);
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 30px 18px 16px;
+  background: linear-gradient(180deg, #131f3f, #0d1631);
+  box-shadow:
+    0 -4px 0 0 var(--edge),
+    0 4px 0 0 var(--edge),
+    -4px 0 0 0 var(--edge),
+    4px 0 0 0 var(--edge),
+    0 0 28px 2px var(--glow);
+  animation: ga-rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 110ms + 80ms);
+}
+
+.ga-card--hot {
+  --edge: var(--pink);
+  --glow: rgba(255, 77, 122, 0.22);
+}
+
+.ga-card-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-height: 34px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 3px solid rgba(63, 224, 255, 0.35);
+}
+
+.ga-card--hot .ga-card-head {
+  border-bottom-color: rgba(255, 77, 122, 0.4);
+}
+
+.ga-card-sub {
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--cyan);
+}
+
+/* ------------------------------------------- toggles / player chips ----- */
+
+.ga-chips,
+.ga-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ga-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 5px;
+  border: 3px solid var(--cyan-dim);
+  background: transparent;
+  color: var(--white);
+  font-family: var(--font-body);
+  font-size: 19px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.08s steps(2), color 0.08s steps(2), border-color 0.08s steps(2);
+}
+
+.ga-chip::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: var(--pc, var(--cyan));
+  box-shadow: 0 0 0 2px var(--navy-deep);
+  opacity: 0.45;
+}
+
+.ga-chip:hover {
+  border-color: var(--cyan);
+}
+
+.ga-chip.is-on {
+  background: var(--cyan);
+  border-color: var(--cyan);
+  color: var(--navy-deep);
+}
+
+.ga-chip.is-on::before {
+  opacity: 1;
+}
+
+.ga-chip:focus-visible,
+.ga-hint:focus-visible,
+.ga-pager button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.ga-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 19px;
+  line-height: 1;
+  color: var(--white);
+}
+
+.ga-key i {
+  width: 10px;
+  height: 10px;
+  background: var(--pc);
+  box-shadow: 0 0 0 2px var(--navy-deep);
+}
+
+/* ------------------------------ sized-to-fit canvases and the video ----- */
+
+/* .ga-fit takes whatever space is left in the card; the box inside it is the largest
+   rectangle of the right aspect ratio (--ar) that fits, so nothing is ever squashed. */
+.ga-fit {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+
+.ga-fit-box {
+  --ar: 1;
+  --h: min(100cqh, calc(100cqw / var(--ar)));
+  position: relative;
+  height: var(--h);
+  width: calc(var(--h) * var(--ar));
+}
+
+.ga-fit-box canvas,
+.ga-fit-box video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.ga-fit-box video {
+  object-fit: contain;
+  background: #000;
+}
+
+.ga-fit-box--video,
+.ga-fit-box--heat {
+  box-shadow: 0 0 0 3px rgba(63, 224, 255, 0.45);
+}
+
+.ga-card--hot .ga-fit-box--heat {
+  box-shadow: 0 0 0 3px rgba(255, 77, 122, 0.5);
+}
+
+/* heatmap: canvas on the left, the player's numbers on the right */
+.ga-heat-body {
+  flex: 1 1 0;
+  min-height: 0;
+  container-type: size;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.ga-heat-body .ga-fit-box {
+  --h: min(100cqh, calc(50cqw / var(--ar)));
+  flex: none;
+}
+
+.ga-heat-side {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ga-mini {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 10px;
+  background: rgba(63, 224, 255, 0.07);
+  border-left: 4px solid var(--pc, var(--cyan));
+}
+
+.ga-mini span {
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb4e0;
+}
+
+.ga-mini b {
+  font-size: 24px;
+  font-weight: normal;
+  line-height: 1;
+  color: var(--white);
+}
+
+.ga-ramp {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb4e0;
+}
+
+.ga-ramp i {
+  flex: 1;
+  height: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: linear-gradient(90deg, rgba(63, 224, 255, 0.35), #ffc83d, #ff4d7a);
+}
+
+/* front / mid / rear split */
+.ga-zones {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-zonebar {
+  display: flex;
+  height: 16px;
+  overflow: hidden;
+  background: #060b1c;
+  border: 3px solid rgba(63, 224, 255, 0.35);
+}
+
+.ga-zone {
+  flex-basis: 0;
+  min-width: 0;
+}
+
+.ga-zone + .ga-zone { border-left: 2px solid #060b1c; }
+.ga-zone--front { background: var(--cyan); }
+.ga-zone--mid   { background: var(--amber); }
+.ga-zone--rear  { background: var(--pink); }
+
+.ga-zonekey {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 17px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ga-zonekey .is-front { color: var(--cyan); }
+.ga-zonekey .is-mid   { color: var(--amber); }
+.ga-zonekey .is-rear  { color: var(--pink); }
+
+/* ------------------------------------------------------- page 2 --------- */
+
+.ga-page--stats {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 20px;
+}
+
+.ga-stats {
+  width: 100%;
+  max-width: 1100px;
+  margin: auto;
+}
+
+.ga-card--stats {
+  padding: 36px 22px 24px;
+}
+
+.ga-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.ga-stat {
+  padding: 10px 14px 12px;
+  background: var(--navy-deep);
+  border: 3px solid rgba(63, 224, 255, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ga-stat-label {
+  font-family: var(--font-pixel);
+  font-size: 8px;
+  line-height: 1.4;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--cyan);
+}
+
+.ga-stat-value {
+  font-size: 36px;
+  line-height: 0.9;
+  color: var(--white);
+}
+
+.ga-stat-sub {
+  font-size: 17px;
+  line-height: 1;
+  color: #9fb4e0;
+}
+
+.ga-sec {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 26px 0 14px !important;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  line-height: 1.4;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+
+.ga-sec::after {
+  content: "";
+  flex: 1;
+  border-top: 3px dashed rgba(63, 224, 255, 0.25);
+}
+
+.ga-card--stats .ga-summary + .ga-note,
+.ga-card--stats .ga-note + .ga-note {
+  margin-top: 12px;
+}
+
+.ga-note--warn {
+  border-color: var(--amber);
+  color: #ffe3a0;
+}
+
+.ga-players {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.ga-player {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  background: var(--navy-deep);
+  border: 3px solid rgba(63, 224, 255, 0.3);
+  border-left: 8px solid var(--pc);
+  transition: border-color 0.1s steps(2), background-color 0.1s steps(2);
+}
+
+.ga-player.is-selected {
+  border-color: var(--pc);
+  background: #0f1a38;
+}
+
+.ga-player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ga-player-head h3 {
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--pc);
+}
+
+.ga-kv {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ga-kv div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-kv dt {
+  font-size: 16px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9fb4e0;
+}
+
+.ga-kv dd {
+  font-size: 27px;
+  line-height: 0.9;
+  color: var(--white);
+}
+
+.ga-kv dd small {
+  font-size: 17px;
+  color: #9fb4e0;
+}
+
+.ga-exports {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+  padding: 4px;
+}
+
+.ga-fineprint {
+  margin-top: 14px;
+  font-size: 19px;
+  line-height: 1.1;
+  color: #9fb4e0;
+}
+
+.ga-card--stats .ga-note--error {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+/* ----------------------------------------------- pager + scroll hint ---- */
+
+.ga-pager {
+  position: absolute;
+  z-index: 6;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ga-pager button {
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--white);
+  background: transparent;
+  box-shadow: 0 2px 0 rgba(10, 17, 40, 0.6);
+  cursor: pointer;
+  transition: background-color 0.1s steps(2), border-color 0.1s steps(2);
+}
+
+.ga-pager button:hover {
+  border-color: var(--cyan);
+}
+
+.ga-pager button.is-on {
+  background: var(--cyan);
+  border-color: var(--cyan);
+}
+
+.ga-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--white);
+  font-family: var(--font-pixel);
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 rgba(10, 17, 40, 0.6);
+  white-space: nowrap;
+  cursor: pointer;
+  animation: ga-hint-bob 0.9s steps(2) infinite alternate;
+}
+
+.ga-hint::before {
+  content: "";
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-top: 7px solid currentColor;
+}
+
+.ga-hint--up::before {
+  border-top: 0;
+  border-bottom: 7px solid currentColor;
+}
+
+.ga-hint:hover {
+  color: var(--cyan);
+}
+
+.ga-page--stats .ga-hint {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  align-self: center;
+  margin-top: 22px;
+  animation: none;
+}
+
+/* ---------------------------------------------------------- motion ------ */
+
+@keyframes ga-stage-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes ga-rise {
+  from { opacity: 0; transform: translateY(28px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ga-hint-bob {
+  from { transform: translate(-50%, 0); }
+  to   { transform: translate(-50%, -4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ga-curtain,
+  .ga-curtain::before,
+  .ga-stage,
+  .ga-status {
+    transition: none !important;
+  }
+  .ga-pages { scroll-behavior: auto; }
+}
+
+/* ---------------------------------------------------------- responsive -- */
+
+/* tablets and phones: one column, video first, everything at its natural size */
+@media (max-width: 980px) {
+
+  .ga-page--live { height: auto; }
+
+  .ga-live-grid {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+
+  .ga-col { display: contents; }
+
+  .ga-card--video { order: 1; }
+  .ga-court { order: 2; }
+  .ga-split { display: none; }
+  .ga-card--heat  { order: 3; }
+
+  .ga-fit {
+    flex: none;
+    container-type: normal;
+    display: block;
+  }
+
+  .ga-fit-box {
+    --h: auto;
+    height: auto;
+    width: min(100%, 720px);
+    aspect-ratio: var(--ar);
+    margin: 0 auto;
+  }
+
+  .ga-fit--court .ga-fit-box { width: min(100%, 460px); }
+
+  .ga-heat-body {
+    flex: none;
+    container-type: normal;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .ga-heat-body .ga-fit-box {
+    --h: auto;
+    width: min(100%, 300px);
+  }
+
+  .ga-heat-side { width: 100%; }
+
+  .ga-hint { display: none; }
+}
+
+@media (max-width: 720px) {
+  .ga-pager { display: none; }
+  .ga-page { padding: 34px 16px 28px; }
+}
+
+@media (max-width: 480px) {
+  .ga-card { padding: 28px 12px 14px; }
+  .ga-card--stats { padding: 32px 12px 18px; }
+  .ga-kv dd { font-size: 24px; }
+}
