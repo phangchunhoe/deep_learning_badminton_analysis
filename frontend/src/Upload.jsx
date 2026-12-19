@@ -26,6 +26,155 @@ export default function Upload() {
     // Pixel art sprites (generated once, no image files needed)
     const art = useMemo(() => getPixelArt(), []);
 
+    // Marina Bay Sands easter egg: click it and the rooftop boat grows an engine and flies off
+    const [flying, setFlying] = useState(false);
+    const rocketRef = useRef(null);
+    const padRef = useRef(null);
+    const boatRef = useRef(null);
+    const startRectRef = useRef(null);
+
+    const launchRocket = () => {
+        if (flying) return;
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        // remember exactly where the boat is right now (it may be floating on hover)
+        startRectRef.current = boatRef.current.getBoundingClientRect();
+        setFlying(true);
+    };
+
+    useEffect(() => {
+        if (!flying) return undefined;
+
+        let cancelled = false;
+        const animations = [];
+        const rocket = rocketRef.current;
+        const pad = padRef.current;
+        const engine = rocket.querySelector(".gm-engine");
+        const thrust = rocket.querySelector(".gm-thrust");
+        const start = startRectRef.current;
+
+        const center = (rect) => ({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2
+        });
+
+        // keyframes from absolute times in ms: [ms, transform, easing to the next one]
+        const frames = (list, total) =>
+            list.map(([ms, transform, easing]) => ({
+                transform,
+                offset: ms / total,
+                ...(easing ? { easing } : {})
+            }));
+
+        const fly = async () => {
+            try {
+                const vh = window.innerHeight;
+                const rw = rocket.offsetWidth;
+                const rh = rocket.offsetHeight;
+                const p = (x, y, deg) =>
+                    `translate(${x - rw / 2}px, ${y - rh / 2}px) rotate(${deg}deg)`;
+
+                // ---- 1) engine grows, flame ignites, the boat climbs and leaves through the left edge
+                const s = center(start);
+                const yFly = Math.min(Math.max(vh * 0.22, rh), s.y - 160);
+                const p1 = { x: s.x - 150, y: s.y - 90 };
+                const x2 = Math.max(p1.x - (p1.y - yFly) / Math.tan(Math.PI / 6), 140);
+                const climb = (Math.atan2(p1.y - yFly, p1.x - x2) * 180) / Math.PI;
+                const D1 = 2850 + (x2 - 80 + rw) / 0.55;
+
+                const out = rocket.animate(
+                    frames([
+                        [0, p(s.x, s.y, 0)],
+                        [750, p(s.x, s.y, 0)],
+                        [850, p(s.x + 2, s.y, 0)],
+                        [950, p(s.x - 2, s.y, 0)],
+                        [1050, p(s.x + 2, s.y, 0)],
+                        [1150, p(s.x - 2, s.y - 2, 0)],
+                        [1400, p(s.x, s.y - 8, 0), "ease-in"],
+                        [2100, p(p1.x, p1.y, climb), "linear"],
+                        [2700, p(x2, yFly, climb)],
+                        [2850, p(x2 - 80, yFly, 0), "linear"],
+                        [D1, p(-rw, yFly, 0)]
+                    ], D1),
+                    { duration: D1, fill: "forwards" }
+                );
+                const grow = engine.animate(
+                    [
+                        { transform: "scaleX(0)", offset: 0, easing: "steps(5)" },
+                        { transform: "scaleX(1)", offset: 600 / D1 },
+                        { transform: "scaleX(1)", offset: 1 }
+                    ],
+                    { duration: D1, fill: "forwards" }
+                );
+                const ignite = thrust.animate(
+                    [
+                        { opacity: 0, offset: 0 },
+                        { opacity: 0, offset: 600 / D1, easing: "steps(2)" },
+                        { opacity: 1, offset: 700 / D1 },
+                        { opacity: 1, offset: 1 }
+                    ],
+                    { duration: D1, fill: "forwards" }
+                );
+                animations.push(out, grow, ignite);
+                await out.finished;
+                if (cancelled) return;
+
+                // ---- 2) back in from the right edge, hover, rise a little, retract the engine, land
+                const vw = window.innerWidth;
+                const land = center(pad.getBoundingClientRect());
+                const hoverY = land.y - 100;
+                const enterY = Math.max(land.y - 210, rh);
+                const tilt = (Math.atan2(hoverY - enterY, vw + rw - land.x) * 180) / Math.PI;
+                const D2 = 3100;
+
+                const back = rocket.animate(
+                    frames([
+                        [0, p(vw + rw, enterY, -tilt), "cubic-bezier(.15,.7,.3,1)"],
+                        [1300, p(land.x, hoverY, 0), "ease-in-out"],
+                        [1750, p(land.x, hoverY - 16, 0)],
+                        [2250, p(land.x, hoverY - 16, 0), "ease-in-out"],
+                        [2950, p(land.x, land.y, 0)],
+                        [D2, p(land.x, land.y, 0)]
+                    ], D2),
+                    { duration: D2, fill: "forwards" }
+                );
+                const shutOff = thrust.animate(
+                    [
+                        { opacity: 1, offset: 0 },
+                        { opacity: 1, offset: 1500 / D2, easing: "steps(2)" },
+                        { opacity: 0, offset: 1600 / D2 },
+                        { opacity: 0, offset: 1 }
+                    ],
+                    { duration: D2, fill: "forwards" }
+                );
+                const retract = engine.animate(
+                    [
+                        { transform: "scaleX(1)", offset: 0 },
+                        { transform: "scaleX(1)", offset: 1800 / D2, easing: "steps(5)" },
+                        { transform: "scaleX(0)", offset: 2300 / D2 },
+                        { transform: "scaleX(0)", offset: 1 }
+                    ],
+                    { duration: D2, fill: "forwards" }
+                );
+                animations.push(back, shutOff, retract);
+                out.cancel();
+                grow.cancel();
+                ignite.cancel();
+                await back.finished;
+            } catch (error) {
+                // the animation was cancelled (page left or reset)
+            }
+
+            if (!cancelled) setFlying(false);
+        };
+
+        fly();
+
+        return () => {
+            cancelled = true;
+            animations.forEach((animation) => animation.cancel());
+        };
+    }, [flying]);
+
     // Keep track of files for preview cleanup
     const filesRef = useRef(files);
 
@@ -340,6 +489,46 @@ export default function Upload() {
                     "--th": art.bushFront.h
                 }}
             />
+
+            {/* Marina Bay Sands: hover = boat floats up, click = rocket loop */}
+            <button
+                type="button"
+                className={`gm-mbs ${flying ? "is-flying" : ""}`}
+                onClick={launchRocket}
+                aria-label="Marina Bay Sands. Click to launch the rooftop boat as a rocket."
+                style={{
+                    "--tw": art.mbsTowers.w,
+                    "--bw": art.mbsBoat.w,
+                    "--overlap": 2
+                }}
+            >
+                <span className="gm-mbs-boat-wrap" ref={padRef}>
+                    <img className="gm-mbs-boat" ref={boatRef} src={art.mbsBoat.src} alt="" />
+                </span>
+                <img className="gm-mbs-towers" src={art.mbsTowers.src} alt="" />
+            </button>
+
+            {/* The flying boat: grows an engine on its right end and takes off */}
+            <div
+                className={`gm-rocket ${flying ? "is-on" : ""}`}
+                ref={rocketRef}
+                aria-hidden="true"
+                style={{
+                    "--bw": art.mbsBoat.w,
+                    "--ew": art.engine.w,
+                    "--eh": art.engine.h,
+                    "--fw": art.thrustA.w
+                }}
+            >
+                <img className="gm-rocket-boat" src={art.mbsBoat.src} alt="" />
+                <div className="gm-engine-mount">
+                    <div className="gm-thrust">
+                        <img className="gm-thrust-a" src={art.thrustA.src} alt="" />
+                        <img className="gm-thrust-b" src={art.thrustB.src} alt="" />
+                    </div>
+                    <img className="gm-engine" src={art.engine.src} alt="" />
+                </div>
+            </div>
 
         </div>
     );

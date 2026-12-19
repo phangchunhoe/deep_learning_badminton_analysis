@@ -29,6 +29,7 @@ body {
   --ink: #16305c;
   --px: 5px;       /* size of one art pixel for sun, clouds and bushes */
   --hero-px: 5px;  /* size of one art pixel for the racket + shuttle   */
+  --mbs-px: 3px;   /* size of one art pixel for Marina Bay Sands + its boat */
   --font-pixel: "Press Start 2P", "Courier New", monospace;
   --font-body: "VT323", "Courier New", monospace;
 
@@ -58,7 +59,12 @@ body {
 .gm-sun,
 .gm-cloud,
 .gm-arrow,
-.gm-hero {
+.gm-hero,
+.gm-mbs-towers,
+.gm-mbs-boat,
+.gm-rocket-boat,
+.gm-engine,
+.gm-thrust img {
   image-rendering: -moz-crisp-edges;
   image-rendering: crisp-edges;
   image-rendering: pixelated;
@@ -153,6 +159,18 @@ body {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: clamp(32px, 6vw, 96px);
+}
+
+/* the stage sits above the towers, so only its real controls take the mouse */
+.gm-stage,
+.gm-right {
+  pointer-events: none;
+}
+
+.gm-left,
+.gm-hero-wrap,
+.gm-cta {
+  pointer-events: auto;
 }
 
 .gm-left {
@@ -679,6 +697,138 @@ body {
   }
 }
 
+/* ------------------------------------------------- Marina Bay Sands ---- */
+
+/* sits behind both bush rows (back = z 1, front = z 3): only the top of the
+   towers and the boat peek out above the dark bushes */
+.gm-mbs {
+  position: absolute;
+  right: clamp(10px, 1vw, 20px);
+  bottom: calc(var(--px) * 11);
+  z-index: 0;
+  display: block;
+  width: calc(var(--tw) * var(--mbs-px));
+  padding: 0;
+  border: 0;
+  background: none;
+  line-height: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.gm-mbs-towers {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* the SkyPark sits on top of the towers; its own wrapper never moves,
+   so the rocket can measure where to take off from and land on */
+.gm-mbs-boat-wrap {
+  position: absolute;
+  left: calc((var(--tw) - var(--bw)) / 2 * var(--mbs-px));
+  bottom: calc(100% - var(--overlap) * var(--mbs-px));
+  width: calc(var(--bw) * var(--mbs-px));
+}
+
+.gm-mbs-boat {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* hover / keyboard focus: the boat floats up above the towers */
+.gm-mbs:not(.is-flying):hover .gm-mbs-boat,
+.gm-mbs:not(.is-flying):focus-visible .gm-mbs-boat {
+  animation: gm-boat-float 1s steps(3) infinite alternate;
+}
+
+.gm-mbs.is-flying {
+  cursor: default;
+}
+
+/* while the rocket is out, the boat is gone */
+.gm-mbs.is-flying .gm-mbs-boat {
+  visibility: hidden;
+}
+
+/* the flying boat: fixed to the viewport so it can cross the whole screen */
+.gm-rocket {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  width: calc(var(--bw) * var(--mbs-px));
+  pointer-events: none;
+  visibility: hidden;
+  transform: translate(-300vw, 0);
+  will-change: transform;
+}
+
+.gm-rocket.is-on {
+  visibility: visible;
+}
+
+.gm-rocket-boat {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* the engine bolts onto the boat's right end */
+.gm-engine-mount {
+  position: absolute;
+  top: 0;
+  left: calc(100% - 2 * var(--mbs-px));
+  width: calc(var(--ew) * var(--mbs-px));
+  height: calc(var(--eh) * var(--mbs-px));
+}
+
+.gm-engine {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 50%;
+  transform: scaleX(0);   /* grown by the script */
+}
+
+.gm-thrust {
+  position: absolute;
+  top: 0;
+  left: calc(100% - 2 * var(--mbs-px));
+  width: calc(var(--fw) * var(--mbs-px));
+  height: 100%;
+  opacity: 0;             /* lit by the script */
+}
+
+.gm-thrust img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: auto;
+}
+
+.gm-thrust-a { animation: gm-flick-a 0.16s steps(1) infinite; }
+.gm-thrust-b { animation: gm-flick-b 0.16s steps(1) infinite; }
+
+@keyframes gm-boat-float {
+  from { transform: translateY(calc(var(--mbs-px) * -1)); }
+  to   { transform: translateY(calc(var(--mbs-px) * -3)); }
+}
+
+@keyframes gm-flick-a {
+  0%, 49.99% { opacity: 1; }
+  50%, 100%  { opacity: 0; }
+}
+
+@keyframes gm-flick-b {
+  0%, 49.99% { opacity: 0; }
+  50%, 100%  { opacity: 1; }
+}
+
 /* ---------------------------------------------------------- responsive ---- */
 
 /* roomy desktops get a bigger racket */
@@ -748,5 +898,21 @@ body {
 
   .gm-tagline {
     font-size: 21px;
+  }
+}
+
+/* Marina Bay Sands: focus ring, bigger on wide screens, clears the content on phones */
+.gm-mbs:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 6px;
+}
+
+@media (min-width: 1300px) {
+  .gm-scene { --mbs-px: 4px; }
+}
+
+@media (max-width: 860px) {
+  .gm-stage {
+    padding-bottom: calc(var(--bush-h) * var(--px) * 0.7 + 190px);
   }
 }

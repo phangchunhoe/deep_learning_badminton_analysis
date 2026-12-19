@@ -428,6 +428,155 @@ export const makeBushFront = () =>
     },
   });
 
+/* -------------------------------------------- Marina Bay Sands + rocket --- */
+
+function applyOutline(g, solid, color) {
+  const { w, h } = g;
+  const mark = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (solid[y * w + x]) continue;
+      const near =
+        (x > 0 && solid[y * w + x - 1]) ||
+        (x < w - 1 && solid[y * w + x + 1]) ||
+        (y > 0 && solid[(y - 1) * w + x]) ||
+        (y < h - 1 && solid[(y + 1) * w + x]);
+      if (near) mark.push(y * w + x);
+    }
+  }
+  mark.forEach((i) => {
+    g.px[i] = color;
+  });
+}
+
+/** The three leaning towers (without the SkyPark on top). */
+export function makeMBSTowers() {
+  const W = 34;
+  const H = 36;
+  const g = createGrid(W, H);
+  const solid = new Array(W * H).fill(false);
+  const towers = [
+    { x0: 1, lean: 2 },
+    { x0: 13, lean: 0 },
+    { x0: 25, lean: -2 },
+  ];
+  const wall = { light: "#f4f8fd", mid: "#d4e2f2", dark: "#9fb7d3" };
+  const floor = { light: "#b9cde4", mid: "#8fb0d4", dark: "#6f8fb5" };
+  const TH = 34;
+
+  towers.forEach((t) => {
+    for (let y = 0; y < TH; y++) {
+      const shift = Math.round(t.lean * (1 - y / (TH - 1)));
+      const left = t.x0 + shift;
+      const isFloor = mod(y, 3) === 1 && y > 3;
+      for (let i = 0; i < 8; i++) {
+        const zone = i < 2 ? "light" : i < 5 ? "mid" : "dark";
+        const x = left + i;
+        const yy = y + 1;
+        g.px[yy * W + x] = (isFloor ? floor : wall)[zone];
+        solid[yy * W + x] = true;
+      }
+    }
+  });
+
+  applyOutline(g, solid, C.outline);
+  return g;
+}
+
+/** The SkyPark: a long ship-shaped deck with trees and a pool. */
+export function makeMBSBoat() {
+  const iw = 36;
+  const ih = 6;
+  const W = iw + 2;
+  const H = ih + 2;
+  const g = createGrid(W, H);
+  const solid = new Array(W * H).fill(false);
+  const put = (x, y, c) => {
+    g.px[(y + 1) * W + x + 1] = c;
+    solid[(y + 1) * W + x + 1] = true;
+  };
+
+  // trees
+  for (let x = 4; x <= 31; x++) if (mod(x, 4) < 2) put(x, 0, "#2f9a55");
+  // up-turned tips
+  put(0, 0, "#f2f6fb");
+  put(iw - 1, 0, "#f2f6fb");
+  // garden
+  for (let x = 2; x <= iw - 3; x++) put(x, 1, mod(x, 2) ? "#3fbf67" : "#2a8f4c");
+  put(0, 1, "#d4deec");
+  put(1, 1, "#d4deec");
+  put(iw - 2, 1, "#d4deec");
+  put(iw - 1, 1, "#d4deec");
+  // deck + pool
+  for (let x = 0; x < iw; x++) put(x, 2, x >= 12 && x <= 23 ? "#3fe0ff" : "#f2f6fb");
+  // hull
+  for (let x = 1; x <= iw - 2; x++) put(x, 3, "#d4deec");
+  for (let x = 3; x <= iw - 4; x++) put(x, 4, "#b9c8dc");
+  for (let x = 7; x <= iw - 8; x++) put(x, 5, "#8ea3be");
+
+  applyOutline(g, solid, C.outline);
+  return g;
+}
+
+/** Thruster that grows out of the boat's right end (horizontal, nozzle to the right). */
+export function makeBoatEngine() {
+  const iw = 9;
+  const ih = 7;
+  const W = iw + 2;
+  const H = ih + 2;
+  const g = createGrid(W, H);
+  const solid = new Array(W * H).fill(false);
+  const put = (x, y, c) => {
+    g.px[(y + 1) * W + x + 1] = c;
+    solid[(y + 1) * W + x + 1] = true;
+  };
+
+  // mounting collar
+  for (let y = 1; y <= 5; y++) {
+    put(0, y, "#4c5a78");
+    put(1, y, "#5f6f8e");
+  }
+  // combustion chamber
+  for (let x = 2; x <= 4; x++) {
+    for (let y = 2; y <= 4; y++) put(x, y, y === 2 ? "#dfe9f5" : y === 3 ? "#b9c8dc" : "#8ea3be");
+  }
+  // bell
+  for (let x = 5; x <= 8; x++) {
+    const top = x <= 6 ? 1 : 0;
+    const bottom = x <= 6 ? 5 : 6;
+    for (let y = top; y <= bottom; y++) {
+      let c = "#a9bfdc";
+      if (y === top) c = "#dfe9f5";
+      if (y === bottom) c = "#7f8da8";
+      if (x === 8 && y >= 2 && y <= 4) c = "#1d2744"; // nozzle opening
+      put(x, y, c);
+    }
+  }
+
+  applyOutline(g, solid, C.outline);
+  return g;
+}
+
+/** Horizontal exhaust flame, pointing right. Two frames of the same size. */
+export function makeThrust(frame) {
+  const W = 16;
+  const H = 9;
+  const cy = 4;
+  const g = createGrid(W, H);
+  const len = frame === 0 ? 16 : 11;
+  for (let x = 0; x < len; x++) {
+    const t = x / (len - 1);
+    const hw = Math.round(3.2 * (1 - t));
+    for (let dy = -hw; dy <= hw; dy++) g.px[(cy + dy) * W + x] = "#ff7a2f";
+    if (x < len * 0.65) {
+      const core = Math.max(0, Math.round(1.6 * (1 - t * 1.3)));
+      for (let dy = -core; dy <= core; dy++) g.px[(cy + dy) * W + x] = "#ffc83d";
+      if (x < len * 0.3) g.px[cy * W + x] = "#fff3b0";
+    }
+  }
+  return g;
+}
+
 /* -------------------------------------------------------------- public API -- */
 
 let cache = null;
@@ -442,6 +591,11 @@ export function getPixelArt() {
     clouds: [pack(makeCloud(46, 16, 3)), pack(makeCloud(32, 12, 7)), pack(makeCloud(60, 20, 11))],
     bushBack: pack(makeBushBack()),
     bushFront: pack(makeBushFront()),
+    mbsTowers: pack(makeMBSTowers()),
+    mbsBoat: pack(makeMBSBoat()),
+    engine: pack(makeBoatEngine()),
+    thrustA: pack(makeThrust(0)),
+    thrustB: pack(makeThrust(1)),
   };
   return cache;
 }
