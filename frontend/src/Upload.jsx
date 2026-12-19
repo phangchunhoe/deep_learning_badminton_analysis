@@ -7,6 +7,13 @@ import { getPixelArt } from "./pixelArt.js";
 // TODO: replace with your repository URL
 const GITHUB_REPO_URL = "https://github.com/phangchunhoe/deep_learning_badminton_analysis";
 
+// Human readable file size, e.g. "12.3 MB"
+const formatSize = (bytes) => {
+    if (!bytes) return "";
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
 export default function Upload() {
 
     const navigate = useNavigate();
@@ -219,35 +226,51 @@ export default function Upload() {
 
                         ) : (
 
-                            <div className="gm-file-grid">
+                            <div className="gm-file-list">
 
-                                {files.map((item) => (
+                                {files.map((item) => {
 
-                                    <div className="gm-file-card" key={item.id}>
+                                    const isImage = item.file.type.startsWith("image/");
+                                    const extension = item.file.name.split(".").pop().toUpperCase();
+                                    const size = formatSize(item.file.size);
 
-                                        {item.file.type.startsWith("image/") ? (
+                                    return (
+                                        <div className="gm-file-tile" key={item.id}>
 
-                                            <img
-                                                src={item.preview}
-                                                alt={item.file.name}
-                                                className="gm-file-preview"
-                                            />
+                                            {isImage ? (
 
-                                        ) : (
+                                                <img
+                                                    src={item.preview}
+                                                    alt={item.file.name}
+                                                    className="gm-file-preview"
+                                                />
 
-                                            <video
-                                                src={item.preview}
-                                                className="gm-file-preview"
-                                                controls
-                                            />
+                                            ) : (
 
-                                        )}
+                                                <video
+                                                    src={item.preview}
+                                                    className="gm-file-preview"
+                                                    muted
+                                                    loop
+                                                    playsInline
+                                                    preload="metadata"
+                                                    onMouseEnter={(event) => event.currentTarget.play().catch(() => {})}
+                                                    onMouseLeave={(event) => event.currentTarget.pause()}
+                                                />
 
-                                        <div className="gm-file-info">
+                                            )}
 
-                                            <span className="gm-file-name" title={item.file.name}>
-                                                {item.file.name}
-                                            </span>
+                                            <div className="gm-file-info">
+
+                                                <span className="gm-file-name" title={item.file.name}>
+                                                    {item.file.name}
+                                                </span>
+
+                                                <span className="gm-file-meta">
+                                                    {extension}{size && ` · ${size}`}
+                                                </span>
+
+                                            </div>
 
                                             <button
                                                 className="gm-remove"
@@ -257,10 +280,8 @@ export default function Upload() {
                                             </button>
 
                                         </div>
-
-                                    </div>
-
-                                ))}
+                                    );
+                                })}
 
                             </div>
 
@@ -288,9 +309,8 @@ export default function Upload() {
                     <h1 className="gm-title">Goodminton</h1>
 
                     <p className="gm-tagline">
-                        Deep Learning for Badminton
+                        upload footage · spot your weak shots · level up
                     </p>
-
 
                     <div className="gm-cta">
                         <button
