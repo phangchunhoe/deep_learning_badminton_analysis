@@ -916,3 +916,23 @@ body {
     padding-bottom: calc(var(--bush-h) * var(--px) * 0.7 + 190px);
   }
 }
+
+/* the title stays on top while everything else fades out and it flies to the top bar */
+.gm-title {
+  position: relative;
+  z-index: 5;
+  will-change: transform;
+}
+
+.gm-scene.is-leaving {
+  pointer-events: none;
+}
+
+.gm-scene.is-leaving .gm-left,
+.gm-scene.is-leaving .gm-hero-wrap,
+.gm-scene.is-leaving .gm-tagline,
+.gm-scene.is-leaving .gm-cta,
+.gm-scene.is-leaving .gm-mbs {
+  opacity: 0;
+  transition: opacity 0.5s steps(5);
+}

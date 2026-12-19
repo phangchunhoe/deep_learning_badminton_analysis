@@ -1,7 +1,15 @@
 import { useState, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
 import { useFiles } from "./FileContent.jsx";
 import { API_URL, MEDIA_ERRORS, errorFromResponse } from "./api.js";
+
+import "./Analysis.css";
+import AnalysisShell, { VideoThumb } from "./AnalysisShell.jsx";
+
+const formatSize = (bytes) => {
+    if (!bytes) return "";
+    if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
 
 // Badminton half court, in metres (BWF). Net at y = 0.
 const COURT_W = 6.10;
@@ -709,55 +717,83 @@ export default function Analysis() {
     };
 
     return (
-        <div>
+        <AnalysisShell busy={loadingId !== null}>
 
-            <p><Link to="/">Back to uploads</Link></p>
+            <section className="ga-panel">
 
-            <h1>Badminton Analysis</h1>
+                <span className="ga-tag">Step 2 · Analyse</span>
 
-            <h3>Uploaded Videos</h3>
+                <div className="ga-panel-head">
+                    <h1>Badminton Analysis</h1>
+                    <span>{videos.length} video(s)</span>
+                </div>
 
-            {videos.length === 0 ? (
+                {videos.length === 0 ? (
 
-                <p>No videos available for analysis.</p>
-
-            ) : (
-
-                videos.map(item => (
-
-                    <div key={item.id}>
-
-                        <p>{item.file.name}</p>
-
-                        {results[item.id] && (
-                            <button onClick={() => setActiveId(item.id)}>
-                                View results
-                            </button>
-                        )}
-                        {" "}
-                        <button
-                            onClick={() => handleAnalysis(item)}
-                            disabled={loadingId !== null}
-                        >
-                            {loadingId === item.id
-                                ? "Analysing..."
-                                : results[item.id] ? "Analyse again" : "Analyse Video"}
-                        </button>
-
+                    <div className="ga-empty">
+                        <p>No videos available for analysis.</p>
+                        <p className="ga-empty-hint">Go back and upload an MP4.</p>
                     </div>
 
-                ))
+                ) : (
 
-            )}
+                    <ul className="ga-list">
+                        {videos.map(item => {
 
-            {status && <p>{status}</p>}
+                            const extension = item.file.name.split(".").pop().toUpperCase();
+                            const size = formatSize(item.file.size);
+                            const isLoading = loadingId === item.id;
 
-            {error && <p style={{ color: "crimson" }}>{error}</p>}
+                            return (
+                                <li
+                                    key={item.id}
+                                    className={`ga-tile ${shownId === item.id && results[item.id] ? "is-active" : ""}`}
+                                >
+                                    <VideoThumb file={item.file} />
+
+                                    <div className="ga-tile-info">
+                                        <span className="ga-tile-name" title={item.file.name}>
+                                            {item.file.name}
+                                        </span>
+                                        <span className="ga-tile-meta">
+                                            {extension}{size && ` · ${size}`}
+                                        </span>
+                                    </div>
+
+                                    <div className="ga-tile-actions">
+                                        {results[item.id] && (
+                                            <button className="ga-view" onClick={() => setActiveId(item.id)}>
+                                                View results
+                                            </button>
+                                        )}
+                                        <button
+                                            className={`ga-analyse ${isLoading ? "is-busy" : ""}`}
+                                            onClick={() => handleAnalysis(item)}
+                                            disabled={loadingId !== null}
+                                        >
+                                            {isLoading
+                                                ? "Analysing..."
+                                                : results[item.id] ? "Analyse again" : "Analyse Video"}
+                                        </button>
+                                    </div>
+                                </li>
+                            );
+                        })}
+                    </ul>
+
+                )}
+
+                {status && <p className="ga-note ga-note--busy">{status}</p>}
+                {error && <p className="ga-note ga-note--error">{error}</p>}
+
+            </section>
 
             {shown && results[shown.id] && (
-                <ResultViewer key={shown.id} item={shown} data={results[shown.id]} />
+                <div className="ga-results">
+                    <ResultViewer key={shown.id} item={shown} data={results[shown.id]} />
+                </div>
             )}
 
-        </div>
+        </AnalysisShell>
     );
 }

@@ -1,3 +1,691 @@
-.analyse-button + .analyse-button {
-    margin-top: 12px;
+@import url("https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap");
+
+/* =========================================================================
+   GOODMINTON analysis page  (all classes are prefixed ga-)
+   Same sky, bushes, palette and fonts as the upload page.
+   ========================================================================= */
+
+.ga-scene {
+  --navy: #111a33;
+  --navy-deep: #0a1128;
+  --cyan: #3fe0ff;
+  --cyan-dim: #1a9cc4;
+  --pink: #ff4d7a;
+  --green: #4dff88;
+  --red: #ff4040;
+  --amber: #ffc83d;
+  --white: #f4f9ff;
+  --ink: #16305c;
+  --px: 5px;
+  --header-h: 82px;
+  --logo-size: 18px;   /* Upload.jsx flies the title to exactly this size */
+  --font-pixel: "Press Start 2P", "Courier New", monospace;
+  --font-body: "VT323", "Courier New", monospace;
+
+  position: relative;
+  isolation: isolate;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  font-family: var(--font-body);
+  font-size: 20px;
+  color: var(--white);
+
+  background: linear-gradient(
+    to bottom,
+    #3b9fe6 0 10%,
+    #48aaea 10% 20%,
+    #56b5ee 20% 30%,
+    #65c0f1 30% 40%,
+    #75caf4 40% 52%,
+    #86d3f6 52% 66%,
+    #98dbf8 66% 100%
+  );
+}
+
+.ga-sun,
+.ga-cloud,
+.ga-back-icon,
+.ga-bushes {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+/* ----------------------------------------------------------------- sky --- */
+
+.ga-sky {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ga-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.08) 0 2px,
+    transparent 2px 5px
+  );
+}
+
+.ga-sun {
+  position: absolute;
+  top: 28px;
+  left: 4%;
+  width: calc(var(--w) * var(--px));
+  height: auto;
+  filter: drop-shadow(0 0 36px rgba(255, 223, 110, 0.95));
+}
+
+.ga-cloud {
+  position: absolute;
+  left: 0;
+  width: calc(var(--w) * var(--px));
+  height: auto;
+  animation: ga-drift linear infinite;
+}
+
+.ga-cloud--1 { top: 9%;  animation-duration: 150s; }
+.ga-cloud--2 { top: 26%; animation-duration: 210s; }
+.ga-cloud--3 { top: 4%;  animation-duration: 260s; }
+
+@keyframes ga-drift {
+  from { transform: translateX(-35vw); }
+  to   { transform: translateX(110vw); }
+}
+
+/* ------------------------------------------------------------- bushes ---- */
+
+.ga-bushes {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(var(--th) * var(--px));
+  background-repeat: repeat-x;
+  background-position: left bottom;
+  background-size: calc(var(--tw) * var(--px)) calc(var(--th) * var(--px));
+  pointer-events: none;
+}
+
+.ga-bushes--back {
+  z-index: 1;
+  background-position: calc(var(--px) * 37) bottom;
+}
+
+.ga-bushes--front {
+  z-index: 3;
+}
+
+/* -------------------------------------------------------------- header --- */
+
+/* three columns, equal outer ones, so the logo is always dead centre of the screen */
+.ga-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  height: var(--header-h);
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+}
+
+.ga-header-side {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  animation: ga-appear 0.4s steps(4) both;
+}
+
+.ga-header-left  { justify-self: start; gap: 14px; }
+.ga-header-right { justify-self: end; }
+
+/* pixel back button */
+/* pixel back button: no border at rest, the notched border only appears on hover */
+/* pixel back button: square corners, translucent background, border only on hover */
+.ga-back {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 2px solid transparent;
+  border-radius: 0;
+  background: rgba(10, 17, 40, 0.12);
+  color: #fff;
+  transition:
+    transform 0.08s steps(2),
+    background-color 0.08s steps(2),
+    border-color 0.08s steps(2);
+}
+
+.ga-back:hover,
+.ga-back:focus-visible {
+  border-color: var(--cyan);
+  background: rgba(17, 26, 51, 0.55);
+}
+
+
+.ga-back-icon {
+  width: 16px;
+  height: 16px;
+  opacity: 1;
+  /* solid dark edge so the white arrow stays crisp on the bright sky */
+  filter: drop-shadow(0 2px 0 rgba(10, 17, 40, 0.8));
+}
+
+/* backend status plate: dot + text */
+/* backend status plate: translucent so the sky shows through */
+.ga-status {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px 9px 16px;
+  background: rgba(17, 26, 51, 0.60);
+  border: 3px solid rgba(255, 255, 255, 0.3);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.ga-status-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  color: var(--white);
+  /* keeps the text readable on the bright sky now the plate is lighter */
+  text-shadow: 0 2px 0 rgba(10, 17, 40, 0.6);
+}
+
+/* a plus-shaped pixel "circle" */
+.ga-dot {
+  --dot: var(--amber);
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 2px;
+  background: var(--dot);
+  box-shadow:
+    0 -2px 0 0 var(--dot),
+    0 2px 0 0 var(--dot),
+    -2px 0 0 0 var(--dot),
+    2px 0 0 0 var(--dot),
+    0 0 12px 3px var(--dot);
+}
+
+.ga-dot.is-up   { --dot: var(--green); }
+.ga-dot.is-down { --dot: var(--red); }
+.ga-dot.is-wait { animation: ga-blink 1s steps(1) infinite; }
+
+/* the logo: identical look to .gm-title on the upload page */
+.ga-logo {
+  font-family: var(--font-pixel);
+  font-size: var(--logo-size);
+  font-weight: normal;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--white);
+  text-shadow:
+    -0.07em 0 0 var(--pink),
+    0.07em 0 0 var(--cyan),
+    0 0.1em 0 var(--ink);
+  animation: ga-glitch 5s steps(1) infinite;
+}
+
+.ga-github {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--navy);
+  color: var(--white);
+  text-decoration: none;
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow:
+    0 -4px 0 0 var(--cyan),
+    0 4px 0 0 var(--cyan),
+    -4px 0 0 0 var(--cyan),
+    4px 0 0 0 var(--cyan),
+    0 12px 24px rgba(10, 17, 40, 0.35);
+  animation: ga-float-small 2.2s steps(2) infinite alternate;
+}
+
+.ga-github:hover {
+  background: var(--cyan);
+  color: var(--navy-deep);
+}
+
+.ga-github-icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  shape-rendering: crispEdges;
+}
+
+.ga-back:focus-visible,
+.ga-github:focus-visible,
+.ga-analyse:focus-visible,
+.ga-view:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 4px;
+}
+
+/* --------------------------------------------------------- scroll area --- */
+
+.ga-main {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  top: var(--header-h);
+  bottom: calc(var(--bush-h) * var(--px) * 0.7);
+  overflow-y: auto;
+  padding: 36px clamp(16px, 5vw, 64px) 32px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cyan) var(--navy-deep);
+  animation: ga-appear 0.4s steps(4) both;
+}
+
+.ga-main::-webkit-scrollbar { width: 10px; }
+.ga-main::-webkit-scrollbar-track { background: var(--navy-deep); }
+.ga-main::-webkit-scrollbar-thumb { background: var(--cyan); }
+
+.ga-content {
+  width: 100%;
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+/* --------------------------------------------------------------- panel --- */
+
+.ga-panel {
+  --edge: var(--cyan);
+  position: relative;
+  padding: 36px 26px 14px;
+  background: linear-gradient(180deg, #131f3f, #0d1631);
+  box-shadow:
+    0 -4px 0 0 var(--edge),
+    0 4px 0 0 var(--edge),
+    -4px 0 0 0 var(--edge),
+    4px 0 0 0 var(--edge),
+    0 0 40px 6px rgba(63, 224, 255, 0.28);
+}
+
+.ga-tag {
+  position: absolute;
+  top: -4px;
+  left: 24px;
+  transform: translateY(-50%);
+  padding: 8px 12px;
+  background: var(--edge);
+  color: var(--navy-deep);
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  box-shadow: 0 0 0 4px var(--navy-deep);
+}
+
+.ga-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 3px solid rgba(63, 224, 255, 0.45);
+}
+
+.ga-panel-head h1 {
+  font-family: var(--font-pixel);
+  font-size: 12px;
+  font-weight: normal;
+  line-height: 1.5;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--white);
+}
+
+.ga-panel-head span {
+  font-size: 19px;
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.ga-empty {
+  padding: 28px 18px;
+  text-align: center;
+}
+
+.ga-empty p {
+  font-size: 23px;
+  color: #9fb4e0;
+}
+
+.ga-empty .ga-empty-hint {
+  margin-top: 6px;
+  font-size: 20px;
+  color: #6f83b0;
+}
+
+/* ----------------------------------------------------------- list tiles --- */
+
+/* flat rows split by dashed lines, not boxed cards */
+.ga-list {
+  list-style: none;
+}
+
+.ga-tile {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 10px;
+  border-top: 3px dashed rgba(63, 224, 255, 0.25);
+  transition: background-color 0.1s steps(2);
+}
+
+.ga-tile:first-child {
+  border-top: 0;
+}
+
+.ga-tile:hover {
+  background: rgba(63, 224, 255, 0.07);
+}
+
+.ga-tile.is-active {
+  background: rgba(77, 255, 136, 0.07);
+  box-shadow: inset 4px 0 0 var(--green);
+}
+
+.ga-thumb {
+  flex: none;
+  display: block;
+  width: 104px;
+  height: 62px;
+  object-fit: cover;
+  background: #060b1c;
+  border: 3px solid rgba(63, 224, 255, 0.45);
+}
+
+.ga-tile-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ga-tile-name {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 23px;
+  line-height: 1;
+  color: var(--white);
+}
+
+.ga-tile-meta {
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  color: var(--cyan);
+}
+
+.ga-tile-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* analyse button: same notched look as "Start Analysis" */
+.ga-analyse {
+  --edge: var(--cyan);
+  padding: 15px 18px;
+  border: 0;
+  background: var(--navy);
+  color: var(--white);
+  font-family: var(--font-pixel);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow:
+    0 -4px 0 0 var(--edge),
+    0 4px 0 0 var(--edge),
+    -4px 0 0 0 var(--edge),
+    4px 0 0 0 var(--edge);
+  transition: transform 0.08s steps(2), background-color 0.08s steps(2);
+}
+
+.ga-analyse:hover:not(:disabled) {
+  background: #16254d;
+  transform: translateY(-3px);
+}
+
+.ga-analyse:active:not(:disabled) {
+  transform: translateY(3px);
+}
+
+.ga-analyse:disabled {
+  --edge: #3b4a6e;
+  background: #141b2e;
+  color: #7f8db0;
+  cursor: not-allowed;
+}
+
+.ga-analyse.is-busy:disabled {
+  --edge: var(--cyan);
+  background: var(--navy);
+  color: var(--white);
+  cursor: progress;
+  animation: ga-blink 1s steps(1) infinite;
+}
+
+/* outlined button for finished results */
+.ga-view {
+  padding: 8px 12px 9px;
+  border: 3px solid var(--green);
+  background: transparent;
+  color: var(--green);
+  font-family: var(--font-body);
+  font-size: 20px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.08s steps(2), color 0.08s steps(2);
+}
+
+.ga-view:hover {
+  background: var(--green);
+  color: var(--navy-deep);
+}
+
+/* status + error lines under the list */
+.ga-note {
+  margin: 4px 0 14px;
+  padding: 12px 14px;
+  background: var(--navy-deep);
+  border: 3px solid var(--cyan-dim);
+  font-size: 21px;
+  line-height: 1.1;
+  color: var(--white);
+}
+
+.ga-note--busy::after {
+  content: "_";
+  margin-left: 4px;
+  animation: ga-blink 1s steps(1) infinite;
+}
+
+.ga-note--error {
+  border-color: var(--pink);
+  color: #ffc2d1;
+}
+
+/* ------------------------------------------------- results (placeholder) --- */
+
+/* the results view is restyled properly later; for now it sits on a light plate */
+.ga-results {
+  --edge: var(--pink);
+  margin-top: 36px;
+  padding: 24px 26px 26px;
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 20px;
+  box-shadow:
+    0 -4px 0 0 var(--edge),
+    0 4px 0 0 var(--edge),
+    -4px 0 0 0 var(--edge),
+    4px 0 0 0 var(--edge);
+}
+
+.ga-results h3 {
+  margin: 20px 0 8px;
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  font-weight: normal;
+  line-height: 1.6;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.ga-results > div > h3:first-child { margin-top: 0; }
+.ga-results p { margin: 8px 0; line-height: 1.15; }
+
+.ga-results table {
+  border-collapse: collapse;
+  max-width: 100%;
+  display: block;
+  overflow-x: auto;
+}
+
+.ga-results th,
+.ga-results td {
+  padding: 6px 12px;
+  border: 2px solid rgba(22, 48, 92, 0.25);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ga-results th { background: rgba(63, 224, 255, 0.25); }
+
+.ga-results button {
+  padding: 8px 12px;
+  border: 3px solid var(--ink);
+  background: var(--cyan);
+  color: var(--navy-deep);
+  font-family: var(--font-body);
+  font-size: 19px;
+  cursor: pointer;
+}
+
+.ga-results button:disabled { opacity: 0.5; cursor: progress; }
+.ga-results input { accent-color: var(--ink); }
+.ga-results canvas { max-width: 100%; height: auto; }
+
+/* ---------------------------------------------------------- animations --- */
+
+@keyframes ga-appear {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@keyframes ga-blink {
+  0%, 60% { opacity: 1; }
+  61%, 100% { opacity: 0.35; }
+}
+
+@keyframes ga-float-small {
+  from { transform: translateY(0); }
+  to   { transform: translateY(-4px); }
+}
+
+@keyframes ga-glitch {
+  0%, 92%, 100% {
+    text-shadow: -0.07em 0 0 var(--pink), 0.07em 0 0 var(--cyan), 0 0.1em 0 var(--ink);
+  }
+  94% {
+    text-shadow: -0.15em 0 0 var(--pink), 0.15em 0 0 var(--cyan), 0 0.1em 0 var(--ink);
+  }
+  96% {
+    text-shadow: 0.1em 0 0 var(--pink), -0.1em 0 0 var(--cyan), 0 0.1em 0 var(--ink);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ga-scene * {
+    animation: none !important;
+  }
+}
+
+/* ---------------------------------------------------------- responsive --- */
+
+/* not enough room beside the centred logo: keep only the dot and the github icon */
+@media (max-width: 720px) {
+  .ga-scene { --px: 4px; }
+
+  .ga-status { padding: 14px 16px; }
+
+  .ga-status-text,
+  .ga-github span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .ga-github { padding: 12px; }
+
+  .ga-tile {
+    flex-wrap: wrap;
+  }
+
+  .ga-tile-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+/* phones: the header and logo get smaller; Upload.jsx flies the title to this size */
+@media (max-width: 480px) {
+  .ga-scene {
+    --px: 3px;
+    --header-h: 62px;
+    --logo-size: 14px;
+  }
+
+  .ga-header { padding: 0 12px; gap: 10px; }
+  .ga-header-left { gap: 12px; }
+
+  .ga-back { width: 30px; height: 30px; }
+  .ga-back-icon { width: 14px; height: 14px; }
+  .ga-status { padding: 12px 14px; }
+
+  .ga-panel { padding: 34px 16px 10px; }
+  .ga-thumb { width: 84px; height: 52px; }
 }

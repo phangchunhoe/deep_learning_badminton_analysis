@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useFiles } from "./FileContent.jsx";
 import { getPixelArt } from "./pixelArt.js";
 
+
 // TODO: replace with your repository URL
 const GITHUB_REPO_URL = "https://github.com/phangchunhoe/deep_learning_badminton_analysis";
 
@@ -15,8 +16,12 @@ const formatSize = (bytes) => {
 };
 
 export default function Upload() {
-
     const navigate = useNavigate();
+
+    // Handle Logo Transitioning
+    const titleRef = useRef(null);
+    const mountedAt = useRef(performance.now());
+    const [leaving, setLeaving] = useState(false);
 
     // Get shared file state
     const { files, setFiles } = useFiles();
@@ -239,7 +244,38 @@ export default function Upload() {
 
     // Navigate to analysis page
     const handleAnalysis = () => {
-        navigate("/analysis");
+        if (leaving) return;
+
+        const title = titleRef.current;
+        const sky = (performance.now() - mountedAt.current) / 1000;   // keeps the clouds in place
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        if (!title || reduced) {
+            navigate("/analysis", { state: { sky } });
+            return;
+        }
+
+        setLeaving(true);
+
+        // Target = where .ga-logo sits on the analysis page (centred, vertically in the header)
+        const small = window.matchMedia("(max-width: 480px)").matches;
+        const targetSize = small ? 14 : 18;
+        const targetY = small ? 31 : 41;
+
+        const rect = title.getBoundingClientRect();
+        const scale = targetSize / parseFloat(getComputedStyle(title).fontSize);
+        const dx = window.innerWidth / 2 - (rect.left + rect.width / 2);
+        const dy = targetY - (rect.top + rect.height / 2);
+
+        title.animate(
+            [
+                { transform: "translate(0, 0) scale(1)" },
+                { transform: `translate(${dx}px, ${dy}px) scale(${scale})` }
+            ],
+            { duration: 900, easing: "cubic-bezier(.65, 0, .35, 1)", fill: "forwards" }
+        ).finished
+            .then(() => navigate("/analysis", { state: { sky } }))
+            .catch(() => setLeaving(false));
     };
 
     // Navigate to court position estimation page
@@ -248,7 +284,7 @@ export default function Upload() {
     };
 
     return (
-        <div className="gm-scene" style={{ "--bush-h": art.bushBack.h }}>
+        <div className={`gm-scene ${leaving ? "is-leaving" : ""}`} style={{ "--bush-h": art.bushBack.h }}>
 
             {/* Sky decorations */}
             <div className="gm-sky" aria-hidden="true">
@@ -455,10 +491,10 @@ export default function Upload() {
                         <span className="gm-sparkle gm-sparkle--3" aria-hidden="true" />
                     </div>
 
-                    <h1 className="gm-title">Goodminton</h1>
+                    <h1 className="gm-title" ref={titleRef}>Goodminton</h1>
 
                     <p className="gm-tagline">
-                        upload footage · spot your weak shots · level up
+                        Deep Learning for Badminton Enthusiasts
                     </p>
 
                     <div className="gm-cta">
