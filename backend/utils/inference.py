@@ -7,6 +7,9 @@ delivers them (ffmpeg drops them first); with the OpenCV capture they are skippe
 
 With debug.profile: true in config.yaml, a timing table at the end shows which stage limits
 the speed of the pass.
+
+on_progress(done, total) is an optional callback, called from the post thread after each batch
+has been processed. It is used by /analysis to report progress to the web page.
 """
 
 import queue
@@ -51,7 +54,7 @@ def _print_profile(prof, wall, frame_interval, fps, analysed, batch):
     print("")
 
 
-def run_inference(cap, fps: float, total_frames: int, analyzer):
+def run_inference(cap, fps: float, total_frames: int, analyzer, on_progress=None):
     frame_interval = frame_interval_for(fps)
     total_analysed = (total_frames + frame_interval - 1) // frame_interval
     print(f"Analysis: every {frame_interval} frame(s) = {fps / frame_interval:.1f} analysed fps "
@@ -158,6 +161,10 @@ def run_inference(cap, fps: float, total_frames: int, analyzer):
                 analyzer.process(frames, indices, detections)
                 prof["process"] += perf() - t
                 stats["analysed"] += len(frames)
+
+                # Progress for the web page: one cheap call per batch
+                if on_progress:
+                    on_progress(stats["analysed"], total_analysed)
 
                 now = time.time()
                 if now - stats["last_print"] >= 1.0 or stats["analysed"] >= total_analysed:

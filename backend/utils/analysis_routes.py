@@ -24,6 +24,7 @@ import numpy as np
 from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
+from utils import progress
 
 from config import UPLOAD_DIR, RESULT_DIR, EOF_TOLERANCE, KEEP_RESULTS, PROFILE
 from utils.analysis import Analyzer, analysis_lock
@@ -77,11 +78,11 @@ def _open(input_path):
 # --- POST /analysis ---------------------------------------------------------------------------
 
 @router.post("/analysis")
-def analysis(video: UploadFile = File(...)):
+def analysis(video: UploadFile = File(...), job_id: str = Form("")):
     # An unhandled exception would reach the browser as a vague "Failed to fetch" because
     # error responses lack the CORS headers, so turn everything into an HTTPException.
     try:
-        return _analyse(video)
+        return _analyse(video, job_id)
     except HTTPException:
         raise
     except CalibrationError as exc:
@@ -90,8 +91,12 @@ def analysis(video: UploadFile = File(...)):
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}")
 
+@router.get("/analysis/progress/{job_id}")
+def analysis_progress(job_id: str):
+    return progress.snapshot(job_id) or {"phase": "unknown", "done": 0, "total": 0}
 
-def _analyse(video: UploadFile):
+def _analyse(video: UploadFile, job_id: str = ""):
+    progress.start(job_id)
     input_path = UPLOAD_DIR / f"{uuid.uuid4()}_{Path(video.filename).name}"
     start_time = time.time()
     cap = None
@@ -110,15 +115,19 @@ def _analyse(video: UploadFile):
         frame_interval = frame_interval_for(fps)
         pass_start = time.time()
         with analysis_lock:
-            # The GPU reader drops the frames we do not analyse inside ffmpeg
+            progress.update(job_id, phase="inferring", done=0,
+                            total=-(-total_frames // frame_interval))
             source = open_frame_source(input_path, cap, width, height, frame_interval)
-            frames_read = run_inference(source, fps, total_frames, analyzer)
+            frames_read = run_inference(
+                source, fps, total_frames, analyzer,
+                on_progress=lambda d, t: progress.update(job_id, done=d, total=t))
         pass_seconds = time.time() - pass_start
 
         if frames_read == 0:
             raise HTTPException(status_code=500, detail="No frames could be read from the video")
         truncated = frames_read < total_frames * EOF_TOLERANCE
 
+        progress.update(job_id, phase="finishing")
         finish_start = time.time()
         result = analyzer.finish(truncated)
         finish_seconds = time.time() - finish_start

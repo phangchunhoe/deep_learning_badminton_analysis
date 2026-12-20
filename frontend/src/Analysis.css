@@ -630,6 +630,56 @@
   color: var(--navy-deep);
 }
 
+/* progress note: text on the left, percent on the right, thin pixel bar along the bottom edge */
+.ga-note--progress {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 20px;
+}
+
+.ga-note--progress b {
+  font-weight: normal;
+  color: var(--cyan);
+}
+
+.ga-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  overflow: hidden;
+  background: rgba(63, 224, 255, 0.14);
+}
+
+.ga-progress i {
+  display: block;
+  height: 100%;
+  width: var(--p, 0%);
+  /* chunky 8px segments so it reads as a pixel bar */
+  background: repeating-linear-gradient(90deg, var(--cyan) 0 6px, var(--cyan-dim) 6px 8px);
+  box-shadow: 0 0 10px var(--cyan);
+  transition: width 0.4s steps(6);
+}
+
+.ga-progress.is-sweep i {
+  width: 28%;
+  animation: ga-sweep 1.4s steps(14) infinite;
+}
+
+.ga-progress.is-pulse i {
+  background: repeating-linear-gradient(90deg, var(--green) 0 6px, #2fb865 6px 8px);
+  box-shadow: 0 0 10px var(--green);
+  animation: ga-blink 1s steps(1) infinite;
+}
+
+@keyframes ga-sweep {
+  from { transform: translateX(-100%); }
+  to   { transform: translateX(360%); }
+}
+
 /* ---------------------------------------------------------- animations --- */
 
 @keyframes ga-appear {

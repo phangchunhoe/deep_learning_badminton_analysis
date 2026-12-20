@@ -1130,6 +1130,38 @@ function ResultStage({ item, data, leaving }) {
     );
 }
 
+function ProgressNote({ progress }) {
+    const phase = progress?.phase;
+    const done = progress?.done ?? 0;
+    const total = progress?.total ?? 0;
+
+    let text = "Uploading video...";
+    let mode = "sweep";                       // sweep = unknown length
+    let pct = 0;
+
+    if (phase === "queued") {
+        text = "Waiting for another analysis to finish...";
+    } else if (phase === "inferring" && total > 0) {
+        pct = Math.min(100, (done / total) * 100);
+        text = `Analysing video... ${done.toLocaleString()} / ${total.toLocaleString()} frames inferred`;
+        mode = "fill";
+    } else if (phase === "finishing") {
+        pct = 100;
+        text = "Inference done. Tracking players and mapping the court...";
+        mode = "pulse";
+    }
+
+    return (
+        <div className="ga-note ga-note--progress" role="status">
+            <span>{text}</span>
+            {mode === "fill" && <b>{Math.round(pct)}%</b>}
+            <div className={`ga-progress is-${mode}`} aria-hidden="true">
+                <i style={{ "--p": `${pct}%` }} />
+            </div>
+        </div>
+    );
+}
+
 /* ----------------------------------------------------------- the page --- */
 
 export default function Analysis() {
@@ -1146,6 +1178,12 @@ export default function Analysis() {
     const [stageMounted, setStageMounted] = useState(false);
     const [leaving, setLeaving] = useState(false);
     const timers = useRef([]);
+
+    // Progress Bar Progress
+    const [progress, setProgress] = useState(null);
+    const pollRef = useRef(null);
+
+    useEffect(() => () => clearInterval(pollRef.current), []);   // stop polling if the page unmounts
 
     const clearTimers = () => {
         timers.current.forEach(clearTimeout);
@@ -1191,12 +1229,24 @@ export default function Analysis() {
 
         setLoadingId(item.id);
         setError("");
-        setStatus("Uploading and analysing. This can take a few minutes, please keep this page open.");
+        setProgress(null);
+
+        const jobId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        let active = true;
+
+        const poll = async () => {
+            try {
+                const r = await fetch(`${API_URL}/analysis/progress/${jobId}`, { cache: "no-store" });
+                if (r.ok && active) setProgress(await r.json());
+            } catch { /* the server may be busy: try again next tick */ }
+        };
+        pollRef.current = setInterval(poll, 500);
 
         try {
 
             const formData = new FormData();
             formData.append("video", item.file);   // must match `video` in analysis_routes.py
+            formData.append("job_id", jobId);
 
             const response = await fetch(`${API_URL}/analysis`, {
                 method: "POST",
@@ -1228,8 +1278,10 @@ export default function Analysis() {
 
         } finally {
 
+            active = false;
+            clearInterval(pollRef.current);
+            setProgress(null);
             setLoadingId(null);
-
         }
     };
 
@@ -1313,7 +1365,7 @@ export default function Analysis() {
 
                 )}
 
-                {status && <p className="ga-note ga-note--busy">{status}</p>}
+                {loadingId !== null && <ProgressNote progress={progress} />}
                 {error && <p className="ga-note ga-note--error">{error}</p>}
 
             </section>
