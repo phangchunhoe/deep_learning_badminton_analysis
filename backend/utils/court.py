@@ -8,7 +8,10 @@ World coordinates are in metres, for ONE half court:
 How calibration works
     1. vision.pt finds the court markings. Each box is treated as a ROUGH hint, because a box
        can cover several line crossings. Its centre is matched to the centroid of the crossings
-       it should cover, which gives a coarse homography.
+       it should cover, which gives a coarse homography. Which box is which marking is decided
+       by layout rules first (assign_anchors); when the rules fail or their labelling fits the
+       painted lines poorly, every plausible labelling is tried and the one whose lines fit
+       best wins (best_assignment). choose_assignment does both.
     2. That homography is refined by aligning the whole line model with the painted-line pixels
        (hundreds of pixels instead of six box centres), which gives a sub-pixel fit.
     3. Several frames are combined with a median, so one bad frame cannot spoil the result.
@@ -229,11 +232,13 @@ def _optimise(H, dist, pts, anchor_world, anchor_img, size):
     return np.append(sol.x, 1.0).reshape(3, 3)
 
 
-def refine_homography(frame, H0, anchor_world, anchor_img):
+def refine_homography(frame, H0, anchor_world, anchor_img, mask=None):
     """Returns (H, quality). quality = fraction of visible model-line points that sit on a
-    painted line (within INLIER_PX). 0 means the refinement could not be done."""
+    painted line (within INLIER_PX). 0 means the refinement could not be done.
+    `mask` is line_mask(frame) if the caller already has it (saves one pass over the frame)."""
     h, w = frame.shape[:2]
-    mask = line_mask(frame)
+    if mask is None:
+        mask = line_mask(frame)
     pts = sample_model_points()
     H = H0.copy()
     dist = None
@@ -255,7 +260,13 @@ def refine_homography(frame, H0, anchor_world, anchor_img):
 
 
 def plausible(H, shape):
-    """Reject homographies that fold the court or make it absurdly small or large."""
+    """Reject homographies that fold the court, mirror it, or make it absurdly small or large.
+
+    Mirroring: the half court is left/right symmetric, so a labelling with every left and right
+    swapped fits the painted lines just as well. It is told apart by handedness: for any real
+    camera looking down at the court, the corners (0,0) -> (W,0) -> (W,L) -> (0,L) run in a
+    fixed rotational direction in the image (positive shoelace area, image y pointing down).
+    This is the same convention the rule-based assign_anchors uses in _side()."""
     h, w = shape[:2]
     corners = np.float32([[[0, 0], [COURT_WIDTH, 0], [COURT_WIDTH, HALF_LENGTH], [0, HALF_LENGTH]]])
     p = cv2.perspectiveTransform(corners, H)[0]
@@ -264,8 +275,137 @@ def plausible(H, shape):
     contour = p.reshape(-1, 1, 2).astype(np.float32)
     if not cv2.isContourConvex(contour):
         return False
-    area = abs(cv2.contourArea(contour))
-    return 0.02 * w * h < area < 6 * w * h
+    x, y = p[:, 0].astype(np.float64), p[:, 1].astype(np.float64)
+    signed_area = 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+    if signed_area <= 0:
+        return False
+    return 0.02 * w * h < signed_area < 6 * w * h
+
+
+# --- Step 1b: try labellings and check them against the painted lines -----------------------
+
+# Which anchors a detection of each class can stand for
+COMPAT = {
+    N_L: ("BL", "BR"),
+    N_T: ("SL", "SR", "BM"),
+    N_SMALL_T: ("SM",),
+}
+
+_ASSIGN_POINTS = None
+
+
+def _assign_points():
+    """Model-line points used to score a labelling (computed once)."""
+    global _ASSIGN_POINTS
+    if _ASSIGN_POINTS is None:
+        _ASSIGN_POINTS = sample_model_points(step=0.15)
+    return _ASSIGN_POINTS
+
+
+def candidate_assignments(dets):
+    """Yield every labelling {anchor name: image point} of the (up to CALIB_MAX_DETS most
+    confident) detections that uses each anchor at most once and has at least 2 anchors on
+    each row (short-service row S*, back row B*), so the homography is never degenerate.
+    A detection may also be left unused (false positive)."""
+    dets = sorted(dets, key=lambda d: -d.conf)[:cfg.CALIB_MAX_DETS]
+    points = [np.array([d.x, d.y]) for d in dets]
+    chosen = {}                                  # anchor name -> index of the detection
+
+    def walk(i):
+        if len(chosen) + len(dets) - i < 4:      # cannot reach 4 anchors any more
+            return
+        if i == len(dets):
+            short = sum(name[0] == "S" for name in chosen)
+            if short >= 2 and len(chosen) - short >= 2:
+                yield {name: points[j] for name, j in chosen.items()}
+            return
+        yield from walk(i + 1)                   # leave this detection unused
+        for name in COMPAT[dets[i].cls]:
+            if name not in chosen:
+                chosen[name] = i
+                yield from walk(i + 1)
+                del chosen[name]
+
+    yield from walk(0)
+
+
+def score_labelling(dist, found, H, shape):
+    """How well does this labelling's homography put the model lines on painted line pixels?
+    Score = fraction of visible model points within ASSIGN_INLIER_PX of a line pixel, plus a
+    small bonus per marking used. None if H is unusable. Rules and search are both judged by
+    this one function, so their scores can be compared."""
+    if H is None or not np.isfinite(H).all() or not plausible(H, shape):
+        return None
+    h, w = shape[:2]
+    q = cv2.perspectiveTransform(_assign_points()[None], H)[0]
+    ok = (q[:, 0] >= 0) & (q[:, 0] < w) & (q[:, 1] >= 0) & (q[:, 1] < h)
+    if ok.sum() < 30:
+        return None
+    d = map_coordinates(dist, [q[ok, 1], q[ok, 0]], order=1, mode="nearest")
+    return float((d < cfg.ASSIGN_INLIER_PX).mean()) + 0.01 * len(found)
+
+
+def _line_distance(frame, mask=None):
+    """Distance of every pixel to the nearest painted-line pixel."""
+    if mask is None:
+        mask = line_mask(frame)
+    return cv2.distanceTransform(255 - mask, cv2.DIST_L2, 3)
+
+
+def best_assignment(frame, dets, mask=None, dist=None):
+    """SEARCH: score every candidate labelling by how well the projected model lines land on
+    painted line pixels, and return the best as (score, found, H), or None.
+    H is the coarse world -> image homography of the winning labelling, ready for
+    refine_homography. `mask` / `dist` are line_mask(frame) and its distance transform if the
+    caller already has them."""
+    if len(dets) < 4:
+        return None
+    if dist is None:
+        dist = _line_distance(frame, mask)
+
+    best = None
+    for found in candidate_assignments(dets):
+        names = list(found)
+        H, _ = cv2.findHomography(np.float32([ANCHOR_WORLD[n] for n in names]),
+                                  np.float32([found[n] for n in names]), 0)
+        score = score_labelling(dist, found, H, frame.shape)
+        if score is not None and (best is None or score > best[0]):
+            best = (score, found, H)
+
+    if best is None or best[0] < cfg.ASSIGN_MIN_SCORE:
+        return None
+    return best
+
+
+def rule_assignment(frame, dets, mask=None, dist=None):
+    """RULES: the layout-based assign_anchors + coarse_homography, scored with the same line
+    check as the search. Returns (score, found, H) or None."""
+    found = assign_anchors(dets)
+    if not found:
+        return None
+    H = coarse_homography(found)
+    if dist is None:
+        dist = _line_distance(frame, mask)
+    score = score_labelling(dist, found, H, frame.shape)
+    if score is None or score < cfg.ASSIGN_MIN_SCORE:
+        return None
+    return score, found, H
+
+
+def choose_assignment(frame, dets, mask=None):
+    """Rules first, search only when the rules fail or score poorly (< RULE_ACCEPT_SCORE).
+    When both ran, the better line fit wins. Returns (score, found, H, method) or None,
+    method being "rules" or "search"."""
+    dist = _line_distance(frame, mask)
+    rule = rule_assignment(frame, dets, dist=dist)
+    if rule is not None and rule[0] >= cfg.RULE_ACCEPT_SCORE:
+        return (*rule, "rules")
+    search = best_assignment(frame, dets, dist=dist)
+    if search is not None and (rule is None or search[0] > rule[0]):
+        return (*search, "search")
+    if rule is not None:
+        return (*rule, "rules")
+    return None
 
 
 # --- Step 3: combine frames into one calibration --------------------------------------------
@@ -325,4 +465,3 @@ def combine(candidates, shape, tried):
         spread_px=spread,
         image_size=(w, h),
     )
-
