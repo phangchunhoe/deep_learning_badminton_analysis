@@ -23,18 +23,30 @@ DECODE_PIPELINES = {
 
 class GPUReader:
     """Reads frames from ffmpeg, with the same read()/release() as cv2.VideoCapture.
-    Raises RuntimeError if the GPU cannot decode this particular file."""
+    Raises RuntimeError if the GPU cannot decode this particular file.
 
-    def __init__(self, path: Path, width: int, height: int, backend: str):
+    frame_interval > 1: ffmpeg itself drops every frame except frames 0, N, 2N, ... BEFORE the
+    GPU scale and the copy to the CPU, so skipped frames never cross the pipe. read() then
+    returns only those frames and `frame_step` tells the caller how far each read advances
+    in source-frame numbers."""
+
+    def __init__(self, path: Path, width: int, height: int, backend: str, frame_interval: int = 1):
         ffmpeg, _ = ffmpeg_setup()
         hw_args, hw_filter = DECODE_PIPELINES[backend]
         self.width, self.height = width, height
+        self.frame_step = max(1, int(frame_interval))
+
+        vf = hw_filter.format(w=width, h=height)
+        if self.frame_step > 1:
+            # (the backslash escapes the comma inside the select expression)
+            vf = f"select='not(mod(n\\,{self.frame_step}))'," + vf
+
         cmd = [
             ffmpeg, "-nostdin", "-loglevel", "error",
             *hw_args,
             "-i", str(path), "-map", "0:v:0",
-            "-vf", hw_filter.format(w=width, h=height),
-            "-fps_mode", "passthrough",        # one output frame per source frame
+            "-vf", vf,
+            "-fps_mode", "passthrough",        # no duplicated / dropped frames beyond the select above
             "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
         ]
         self.log = tempfile.TemporaryFile()
@@ -68,8 +80,13 @@ class GPUReader:
         self.log.close()
 
 
-def open_frame_source(path: Path, cap, width: int, height: int):
-    """GPU decoding if possible, otherwise the OpenCV capture that is already open."""
+def open_frame_source(path: Path, cap, width: int, height: int, frame_interval: int = 1):
+    """GPU decoding if possible, otherwise the OpenCV capture that is already open.
+
+    frame_interval is only used by the analysis pass (it needs every N-th frame). The export
+    needs every frame and leaves it at 1. A source that handles the interval itself has a
+    `frame_step` attribute equal to the interval; the OpenCV capture has none, so the caller
+    skips frames with grab()."""
     if VIDEO_DECODER == "opencv":
         print("Decoding: CPU (OpenCV)")
         return cap
@@ -82,8 +99,9 @@ def open_frame_source(path: Path, cap, width: int, height: int):
         reasons = []
         for backend in backends:
             try:
-                source = GPUReader(path, w - w % 2, h - h % 2, backend)
-                print(f"Decoding: GPU ({backend})")
+                source = GPUReader(path, w - w % 2, h - h % 2, backend, frame_interval)
+                extra = f", every {frame_interval}th frame only" if frame_interval > 1 else ""
+                print(f"Decoding: GPU ({backend}{extra})")
                 return source
             except RuntimeError as exc:
                 reasons.append(f"{backend}: {exc}")

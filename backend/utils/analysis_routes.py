@@ -20,20 +20,41 @@ import uuid
 from pathlib import Path
 
 import cv2
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+import numpy as np
+from fastapi import APIRouter, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from config import UPLOAD_DIR, RESULT_DIR, EOF_TOLERANCE, KEEP_RESULTS
+from config import UPLOAD_DIR, RESULT_DIR, EOF_TOLERANCE, KEEP_RESULTS, PROFILE
 from utils.analysis import Analyzer, analysis_lock
 from utils.court import CalibrationError
 from utils.decoding import open_frame_source
 from utils.frames import target_size
-from utils.inference import run_inference
+from utils.inference import frame_interval_for, run_inference
 from utils.pipeline import run_pipeline
 from utils.render import ReplayAnalyzer
 
 router = APIRouter()
+
+# orjson is several times faster than FastAPI's jsonable_encoder + json.dumps and understands
+# numpy values. pip install orjson. Without it we fall back to the standard library.
+try:
+    import orjson
+
+    def _dumps(obj) -> bytes:
+        return orjson.dumps(obj, option=orjson.OPT_SERIALIZE_NUMPY)
+except ImportError:
+    print("WARNING: orjson is not installed, JSON output will be slow. Run: pip install orjson")
+
+    def _np_default(o):
+        if isinstance(o, np.generic):
+            return o.item()
+        if isinstance(o, np.ndarray):
+            return o.tolist()
+        raise TypeError(f"Cannot serialise {type(o).__name__}")
+
+    def _dumps(obj) -> bytes:
+        return json.dumps(obj, default=_np_default).encode()
 
 
 def _open(input_path):
@@ -75,6 +96,7 @@ def _analyse(video: UploadFile):
     start_time = time.time()
     cap = None
     source = None
+    analyzer = None
 
     try:
         with input_path.open("wb") as buffer:
@@ -85,16 +107,25 @@ def _analyse(video: UploadFile):
         print(f"Frames: {total_frames} | FPS: {fps:.2f} | Size: {width}x{height}")
 
         analyzer = Analyzer(total_frames)
+        frame_interval = frame_interval_for(fps)
+        pass_start = time.time()
         with analysis_lock:
-            source = open_frame_source(input_path, cap, width, height)
+            # The GPU reader drops the frames we do not analyse inside ffmpeg
+            source = open_frame_source(input_path, cap, width, height, frame_interval)
             frames_read = run_inference(source, fps, total_frames, analyzer)
+        pass_seconds = time.time() - pass_start
 
         if frames_read == 0:
             raise HTTPException(status_code=500, detail="No frames could be read from the video")
         truncated = frames_read < total_frames * EOF_TOLERANCE
+
+        finish_start = time.time()
         result = analyzer.finish(truncated)
+        finish_seconds = time.time() - finish_start
 
     finally:
+        if analyzer is not None:
+            analyzer.close()
         if source is not None and source is not cap:
             source.release()
         if cap is not None:
@@ -105,14 +136,26 @@ def _analyse(video: UploadFile):
     print(f"Court calibration: quality {cal['quality']:.2f}, "
           f"{cal['frames_used']}/{cal['frames_tried']} frames, "
           f"spread {cal['spread_px']:.1f}px, static={cal['camera_static']}")
+
+    # Serialise ourselves: skips FastAPI's slow jsonable_encoder. The CORS middleware still
+    # adds its headers to this Response.
+    dump_start = time.time()
+    body = _dumps(result)
+    dump_seconds = time.time() - dump_start
+    print(f"Serialised JSON: {len(body) / 1e6:.1f} MB in {dump_seconds:.2f}s")
+
+    if PROFILE:
+        print(analyzer.report())
+        print(f"=== Request timeline: inference pass {pass_seconds:.1f}s | finish() {finish_seconds:.1f}s "
+              f"| JSON {dump_seconds:.1f}s | total {time.time() - start_time:.1f}s ===")
     print(f"Analysis finished in {time.time() - start_time:.1f}s")
 
     # # Debug copy of the output
     # out = RESULT_DIR / f"{input_path.stem}_analysis.json"
-    # out.write_text(json.dumps(result))
+    # out.write_bytes(body)
     # print(f"JSON file written: {out}")
-    
-    return result
+
+    return Response(content=body, media_type="application/json")
 
 
 # --- POST /export -----------------------------------------------------------------------------
@@ -164,6 +207,7 @@ def _export(video: UploadFile, data: UploadFile, layers: dict):
                                 detail="This video does not match the analysis data "
                                        "(different frame size). Export the video that was analysed.")
 
+        # The export writes every frame, so no frame skipping here (frame_interval stays 1)
         source = open_frame_source(input_path, cap, width, height)
         written = run_pipeline(source, output_path, fps, total_frames, analyzer=replay)
 

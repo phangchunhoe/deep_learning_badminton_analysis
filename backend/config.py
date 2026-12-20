@@ -32,6 +32,9 @@ DEVICE = str(processing.get("device", "auto")).lower().replace("intel:gpu", "xpu
 IMG_SIZE = processing.get("image_size", 416)
 MAX_DET = processing.get("max_detections", 100)
 ANALYSIS_FPS = processing.get("analysis_fps", 1)
+DISPLAY_CONFIDENCE = float(processing.get("display_confidence", CONFIDENCE))   # JSON "det" list only
+CALIBRATION_THREADS = max(1, int(processing.get("calibration_threads", 2)))
+CAMERA_THREADS = max(1, int(processing.get("camera_threads", 2)))
 DOWNSCALE_SHORT_SIDE = processing.get("downscale_short_side", 720)   # null -> None -> off
 MAX_BAD_READS = processing.get("max_bad_reads", 30)
 EOF_TOLERANCE = processing.get("eof_tolerance", 0.98)
@@ -46,29 +49,29 @@ if NVIDIA_BATCH_SIZE < 1:
     raise ValueError("config.yaml: nvidia.batch_size must be at least 1")
 
 # Debugging
-KEEP_RESULTS = (config.get("debug") or {}).get("keep_results", False)
+debug = config.get("debug") or {}
+KEEP_RESULTS = debug.get("keep_results", False)
+PROFILE = bool(debug.get("profile", False))
 
 # API Configuration
 HOST = config["api"]["host"]
 PORT = config["api"]["port"]
 
 # Basic validation, so a typo in config.yaml fails at startup with a clear message
-if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv"):
-    raise ValueError("config.yaml: video.encoder must be auto, libx264 or h264_qsv")
-if VIDEO_DECODER not in ("auto", "qsv", "opencv"):
-    raise ValueError("config.yaml: video.decoder must be auto, qsv or opencv")
+if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv", "h264_nvenc"):
+    raise ValueError("config.yaml: video.encoder must be auto, libx264, h264_qsv or h264_nvenc")
+if VIDEO_DECODER not in ("auto", "qsv", "nvdec", "opencv"):
+    raise ValueError("config.yaml: video.decoder must be auto, qsv, nvdec or opencv")
 if ANALYSIS_FPS <= 0:
     raise ValueError("config.yaml: processing.analysis_fps must be greater than 0")
+if not 0 <= DISPLAY_CONFIDENCE <= 1:
+    raise ValueError("config.yaml: processing.display_confidence must be between 0 and 1")
 if DOWNSCALE_SHORT_SIDE is not None and DOWNSCALE_SHORT_SIDE <= 0:
     raise ValueError("config.yaml: processing.downscale_short_side must be positive or null")
 if MAX_OUTPUT_WIDTH is not None and MAX_OUTPUT_WIDTH <= 0:
     raise ValueError("config.yaml: video.max_output_width must be positive or null")
 if not 0 < EOF_TOLERANCE <= 1:
     raise ValueError("config.yaml: processing.eof_tolerance must be between 0 and 1")
-if VIDEO_ENCODER not in ("auto", "libx264", "h264_qsv", "h264_nvenc"):
-    raise ValueError("config.yaml: video.encoder must be auto, libx264, h264_qsv or h264_nvenc")
-if VIDEO_DECODER not in ("auto", "qsv", "nvdec", "opencv"):
-    raise ValueError("config.yaml: video.decoder must be auto, qsv, nvdec or opencv")
 
 # Create directories if they don't exist
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
