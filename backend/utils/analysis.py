@@ -524,12 +524,16 @@ class Analyzer:
                           if len(corners) > 1 else 0.0)
 
         tracker = CourtTracker(max_age_s=cfg.TRACK_MAX_AGE_S, max_speed=cfg.TRACK_MAX_SPEED_MPS,
-                               gate_m=cfg.TRACK_GATE_M, max_ids=cfg.MAX_PLAYERS,
-                               predict_s=cfg.TRACK_PREDICT_S,
-                               app_weight=cfg.TRACK_APPEARANCE_WEIGHT,
-                               app_alpha=cfg.TRACK_APPEARANCE_ALPHA,
-                               app_update_max=cfg.TRACK_APPEARANCE_UPDATE_MAX,
-                               shift_consistency_m=cfg.TRACK_SHIFT_CONSISTENCY_M)
+                            gate_m=cfg.TRACK_GATE_M, max_ids=cfg.MAX_PLAYERS,
+                            predict_s=cfg.TRACK_PREDICT_S,
+                            app_weight=cfg.TRACK_APPEARANCE_WEIGHT,
+                            app_alpha=cfg.TRACK_APPEARANCE_ALPHA,
+                            app_update_max=cfg.TRACK_APPEARANCE_UPDATE_MAX,
+                            shift_consistency_m=cfg.TRACK_SHIFT_CONSISTENCY_M,
+                            reclaim_gate_m=cfg.TRACK_RECLAIM_GATE_M,
+                            max_inherit_m=cfg.TRACK_MAX_INHERIT_M,
+                            inherit_growth_mps=cfg.TRACK_INHERIT_GROWTH_MPS,
+                            app_reject=cfg.TRACK_APP_REJECT)
         smooth = _Smoother(self.fps)
 
         frames = []
@@ -585,7 +589,8 @@ class Analyzer:
                             "keyframes_dropped": drift_dropped,
                             "labelling": dict(self._methods),
                             "max_court_step_px": round(max_court_step, 2),
-                            "tracker_global_shifts": tracker.shifts},
+                            "tracker_global_shifts": tracker.shifts,
+                            "tracker_events": tracker.events},
             "warnings": warnings,
             "summary": {"players": summarize(frames)},
             "frames": frames,

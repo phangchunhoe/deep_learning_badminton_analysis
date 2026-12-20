@@ -15,19 +15,33 @@ once. Two things keep the IDs right anyway:
     * GLOBAL SHIFT: if no track matches but all of them moved by the same offset, the court
       moved, not the players: the tracks are moved by that offset and matched again.
 
-IDs are never created beyond `max_ids`. A detection that cannot be matched and has no lost ID
-to inherit is dropped for that frame (a third person on court, a stray false positive).
+Order of work for every frame (update):
+    1.  match the live tracks to the points (tight gate, around the PREDICTED position)
+    1b. nobody matched: was it a global court shift?
+    1c. RECLAIM: a point still unmatched may belong to a live track that was not matched this
+        frame (the prediction was off, so the tight gate rejected it). It is matched to the
+        LAST KNOWN position with a looser gate, provided the shirt does not clearly differ.
+    2.  whoever is left may inherit a LOST ID, but only a plausible one (not too far away,
+        not a clearly different shirt). Otherwise a new ID is opened while below the cap.
+        Otherwise the point is dropped for this frame.
+
+IDs are never created beyond `max_ids`. A detection that cannot be matched and has no
+plausible lost ID to inherit is dropped for that frame (a third person on court, a stray
+false positive, or a person we are not sure about): a missing frame is better than a wrong ID.
 """
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 _BIG = 1e6
+_MAX_EVENTS = 500
 
 
 class CourtTracker:
     def __init__(self, max_age_s=3.0, max_speed=9.0, gate_m=0.5, max_ids=2, predict_s=0.3,
-                 app_weight=2.0, app_alpha=0.1, app_update_max=0.5, shift_consistency_m=1.5):
+                 app_weight=2.0, app_alpha=0.1, app_update_max=0.5, shift_consistency_m=1.5,
+                 reclaim_gate_m=2.0, max_inherit_m=4.0, inherit_growth_mps=1.0,
+                 app_reject=0.6):
         self.tracks = {}                     # id -> {"id", "p" (m), "t" (s), "v" (m/s), "f" (histogram or None)}
         self.next_id = 1
         self.max_age = max_age_s
@@ -39,9 +53,18 @@ class CourtTracker:
         self.app_alpha = app_alpha
         self.app_update_max = app_update_max
         self.shift_consistency = shift_consistency_m
+        self.reclaim_gate = reclaim_gate_m   # loose gate (m) around the last known position
+        self.max_inherit = max_inherit_m     # a lost ID is only inherited within this distance (m) ...
+        self.inherit_growth = inherit_growth_mps   # ... which grows by this much per second beyond max_age
+        self.app_reject = app_reject         # a histogram distance above this is "a different person"
         self.shifts = 0                      # how many times a global shift was applied (diagnostics)
+        self.events = []                     # (t, kind, ...) for finding out why an ID changed
 
     # --- helpers -------------------------------------------------------------------------
+
+    def _log(self, *event):
+        if len(self.events) < _MAX_EVENTS:
+            self.events.append(tuple(event))
 
     def _clip_speed(self, v):
         speed = float(np.hypot(v[0], v[1]))
@@ -125,6 +148,45 @@ class CourtTracker:
             return None                                  # and they do not even look like our players
         return mean
 
+    def _reclaim(self, t, live, pts, feats, valid, ids):
+        """Give points that are still unmatched to live tracks that were NOT matched this frame.
+
+        The tight gate of _match is centred on the predicted position, so a wrong prediction
+        (lunge, sudden stop) rejects the right person. Here the distance is measured from the
+        LAST KNOWN position, with a looser gate that grows a little with the time since the
+        track was seen, and a clearly different shirt is refused. Returns how many were matched."""
+        free = [k for k in live if k["t"] != t]          # live tracks nobody took this frame
+        left = [i for i in range(len(pts)) if ids[i] is None]
+        if not free or not left:
+            return 0
+
+        sub = pts[left]
+        sub_feats = None if feats is None else feats[left]
+        sub_valid = None if valid is None else valid[left]
+
+        last = np.array([k["p"] for k in free])
+        dts = np.array([t - k["t"] for k in free])
+        dist = np.linalg.norm(last[:, None, :] - sub[None, :, :], axis=2)
+        app = (self._app_matrix(free, sub_feats, sub_valid) if feats is not None
+               else np.zeros_like(dist))
+
+        limit = self.reclaim_gate + 0.5 * self.max_speed * dts
+        cost = dist + self.app_weight * app
+        cost[(dist > limit[:, None]) | (app > self.app_reject)] = _BIG
+
+        matched = 0
+        for r, c in zip(*linear_sum_assignment(cost)):
+            if cost[r, c] >= _BIG:
+                continue
+            k = free[r]
+            k["p"], k["t"], k["v"] = sub[c].copy(), t, np.zeros(2)   # the old velocity was wrong
+            self._remember(k, sub_feats, sub_valid, c, app[r, c])
+            ids[left[c]] = k["id"]
+            self._log(round(float(t), 2), "reclaim", k["id"],
+                      round(float(dist[r, c]), 2), round(float(app[r, c]), 2))
+            matched += 1
+        return matched
+
     # --- API -----------------------------------------------------------------------------
 
     def update(self, t, pts, conf=None, feats=None):
@@ -151,9 +213,13 @@ class CourtTracker:
                 for k in self.tracks.values():
                     k["p"] = k["p"] + offset
                 self.shifts += 1
+                self._log(round(float(t), 2), "shift")
                 self._match(t, live, pts, feats, valid, ids)
 
-        # 2. Whoever is left: inherit the nearest LOST ID, else open a new ID while below the
+        # 1c. Points still unmatched may belong to live tracks the tight gate missed
+        self._reclaim(t, live, pts, feats, valid, ids)
+
+        # 2. Whoever is left: inherit a PLAUSIBLE lost ID, else open a new ID while below the
         #    cap, else drop the point. Most confident first.
         taken = {i for i in ids if i is not None}
         order = sorted((i for i in range(n) if ids[i] is None),
@@ -163,10 +229,26 @@ class CourtTracker:
             lost = [k for k in self.tracks.values()
                     if k["id"] not in taken and t - k["t"] > self.max_age]
             f = feats[i].copy() if feats is not None and valid[i] else None
+
+            chosen = None
             if lost:
-                app = self._app_matrix(lost, feats, valid)[:, i] if feats is not None else 0.0
-                cost = np.array([np.linalg.norm(k["p"] - p) for k in lost]) + self.app_weight * app
-                k = lost[int(np.argmin(cost))]
+                app = (self._app_matrix(lost, feats, valid)[:, i] if feats is not None
+                       else np.zeros(len(lost)))
+                dist = np.array([np.linalg.norm(k["p"] - p) for k in lost])
+                # The further past max_age a player was last seen, the further away they may
+                # legitimately reappear, so a lost ID can never be locked out for good.
+                beyond = np.array([max(t - k["t"] - self.max_age, 0.0) for k in lost])
+                limit = self.max_inherit + self.inherit_growth * beyond
+                plausible = (dist <= limit) & (app <= self.app_reject)
+                if plausible.any():
+                    cost = np.where(plausible, dist + self.app_weight * app, np.inf)
+                    j = int(np.argmin(cost))
+                    chosen = lost[j]
+                    self._log(round(float(t), 2), "inherit", chosen["id"],
+                              round(float(dist[j]), 2), round(float(app[j]), 2))
+
+            if chosen is not None:
+                k = chosen
                 k["p"], k["t"], k["v"] = p.copy(), t, np.zeros(2)
                 if f is not None:
                     k["f"] = f if k["f"] is None else k["f"]
@@ -174,7 +256,9 @@ class CourtTracker:
                 k = {"id": self.next_id, "p": p.copy(), "t": t, "v": np.zeros(2), "f": f}
                 self.tracks[self.next_id] = k
                 self.next_id += 1
+                self._log(round(float(t), 2), "new", k["id"])
             else:
+                self._log(round(float(t), 2), "drop")
                 continue
             ids[i] = k["id"]
             taken.add(k["id"])

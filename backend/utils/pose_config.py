@@ -31,6 +31,12 @@ TRACK_GATE_M = 0.5              # extra slack (m) added to the speed gate
 TRACK_PREDICT_S = 0.3             # constant-velocity prediction is capped at this many seconds
 TRACK_DEDUP_M = 0.4             # two boxes closer than this (m) in one frame are the same person
 
+# utils/pose_config.py (next to the other TRACK_ settings)
+TRACK_RECLAIM_GATE_M = 2.0      # loose gate (m) for giving a point to a live but unmatched track
+TRACK_MAX_INHERIT_M = 4.0       # a lost ID is only inherited within this distance (m) ...
+TRACK_INHERIT_GROWTH_MPS = 1.0  # ... plus this much per second beyond TRACK_MAX_AGE_S
+TRACK_APP_REJECT = 0.6          # shirt histogram distance above this = a different person
+
 # Appearance cue: a hue / saturation / brightness histogram of the shirt area (the middle 40%
 # of the box height, the middle 60% of its width) is kept per track and added to the matching
 # cost, so a player keeps their ID even when the court matrix is briefly wrong.
