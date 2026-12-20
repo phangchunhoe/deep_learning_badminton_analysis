@@ -17,6 +17,14 @@ PALETTE = [(60, 76, 231), (113, 204, 46), (219, 152, 52), (15, 196, 241),
            (182, 89, 155), (156, 188, 26), (34, 126, 230), (193, 182, 52)]      # BGR
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
+# One colour per detection class (BGR). Same colours as DET_COLOURS in Analysis.jsx.
+DET_PALETTE = [(255, 229, 0), (0, 234, 255), (129, 64, 255),
+               (3, 255, 118), (0, 145, 255), (251, 64, 224)]
+
+
+def _unit(img):
+    """Scale factor so lines and text keep the same relative size at any resolution."""
+    return img.shape[0] / 720.0
 
 def _pt(p):
     return int(round(float(p[0]))), int(round(float(p[1])))
@@ -71,11 +79,14 @@ class ReplayAnalyzer:
 
         players = record["players"] if record else []
         if record and self.layers.get("detections"):
+            unit = _unit(img)
+            box_thickness = max(3, round(4 * unit))
             for cls, conf, x1, y1, x2, y2 in record["det"]:
-                cv2.rectangle(img, _pt((x1, y1)), _pt((x2, y2)), (210, 210, 210), 1, cv2.LINE_AA)
+                colour = DET_PALETTE[cls % len(DET_PALETTE)]
+                cv2.rectangle(img, _pt((x1, y1)), _pt((x2, y2)), colour, box_thickness, cv2.LINE_AA)
                 name = self.classes[cls] if 0 <= cls < len(self.classes) else str(cls)
-                cv2.putText(img, f"{name} {conf:.2f}", (int(x1), max(12, int(y1) - 3)),
-                            FONT, 0.4, (210, 210, 210), 1, cv2.LINE_AA)
+                self._draw_chip(img, f"{name} {conf:.2f}", _pt((x1, y1)), colour, unit)
+
         if self.layers.get("players"):
             for p in players:
                 self._draw_player(img, p)
@@ -87,17 +98,40 @@ class ReplayAnalyzer:
     def _colour(player):
         return PALETTE[(player["id"] or 0) % len(PALETTE)]
 
+    @staticmethod
+    def _draw_chip(img, text, top_left, colour, unit):
+        """Label on a solid coloured chip, placed above the box (inside it at the top edge)."""
+        scale = max(0.6, 0.8 * unit)
+        thickness = max(2, round(2 * unit))
+        pad = max(3, round(5 * unit))
+
+        (tw, th), baseline = cv2.getTextSize(text, FONT, scale, thickness)
+        chip_w = tw + 2 * pad
+        chip_h = th + baseline + 2 * pad
+
+        x, y = top_left
+        top = y - chip_h if y - chip_h >= 0 else y
+        x = max(0, min(x, img.shape[1] - chip_w))
+
+        cv2.rectangle(img, (x, top), (x + chip_w, top + chip_h), colour, -1)
+        cv2.putText(img, text, (x + pad, top + pad + th), FONT, scale, (0, 0, 0), thickness, cv2.LINE_AA)
+
     def _draw_player(self, img, p):
+        unit = _unit(img)
         colour = self._colour(p)
         x1, y1, x2, y2 = p["box"]
-        cv2.rectangle(img, _pt((x1, y1)), _pt((x2, y2)), colour, 2, cv2.LINE_AA)
+        cv2.rectangle(img, _pt((x1, y1)), _pt((x2, y2)), colour, max(4, round(5 * unit)), cv2.LINE_AA)
+
         foot = ((x1 + x2) / 2, y2)
-        cv2.circle(img, _pt(foot), 6, (0, 0, 0), -1, cv2.LINE_AA)
-        cv2.circle(img, _pt(foot), 4, (0, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(img, _pt(foot), max(6, round(9 * unit)), (0, 0, 0), -1, cv2.LINE_AA)
+        cv2.circle(img, _pt(foot), max(4, round(6 * unit)), (0, 255, 255), -1, cv2.LINE_AA)
+
         label = f"P{p['id']}  {p['x']:.2f}, {p['y']:.2f} m"
+        scale = max(0.7, 0.9 * unit)
         lx, ly = _pt((x1, y1))
-        cv2.putText(img, label, (lx, max(14, ly - 6)), FONT, 0.55, (0, 0, 0), 4, cv2.LINE_AA)
-        cv2.putText(img, label, (lx, max(14, ly - 6)), FONT, 0.55, colour, 2, cv2.LINE_AA)
+        pos = (lx, max(round(28 * unit), ly - round(10 * unit)))
+        cv2.putText(img, label, pos, FONT, scale, (0, 0, 0), max(5, round(6 * unit)), cv2.LINE_AA)
+        cv2.putText(img, label, pos, FONT, scale, colour, max(2, round(2.5 * unit)), cv2.LINE_AA)
 
     def _draw_minimap(self, img, players):
         """Top-down half court in a corner: net at the top, players as dots."""

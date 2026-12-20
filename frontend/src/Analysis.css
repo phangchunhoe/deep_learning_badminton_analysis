@@ -606,6 +606,30 @@
 .ga-results input { accent-color: var(--ink); }
 .ga-results canvas { max-width: 100%; height: auto; }
 
+
+/* custom fullscreen button: the native one would fullscreen the bare <video> and lose the overlay */
+.ga-fs-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  padding: 7px 9px;
+  border: 3px solid var(--cyan);
+  background: rgba(10, 17, 40, 0.75);
+  color: var(--white);
+  font-family: var(--font-pixel);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: background-color 0.08s steps(2), color 0.08s steps(2);
+}
+
+.ga-fs-btn:hover,
+.ga-fs-btn:focus-visible {
+  background: var(--cyan);
+  color: var(--navy-deep);
+}
+
 /* ---------------------------------------------------------- animations --- */
 
 @keyframes ga-appear {

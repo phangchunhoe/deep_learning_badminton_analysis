@@ -36,8 +36,11 @@ const COURT_LINES = [
 ];
 
 // Same colours as the exported video (PALETTE in utils/render.py, as RGB)
-const PLAYER_COLOURS = ["#e74c3c", "#2ecc71", "#3498db", "#f1c40f",
-                        "#9b59b6", "#1abc9c", "#e67e22", "#34b6c1"];
+const PLAYER_COLOURS = ["#e74c3c", "#2ecc71", "#3498db", "#f1c40f",  "#9b59b6", "#1abc9c", "#e67e22", "#34b6c1"];
+
+// Detection boxes get a colour per class (bright, so black label text stays readable)
+const DET_COLOURS = ["#00e5ff", "#ffea00", "#ff4081", "#76ff03", "#ff9100", "#e040fb"];
+
 const colourFor = (id) => PLAYER_COLOURS[(id ?? 0) % PLAYER_COLOURS.length];
 
 const FONT_PIXEL = '"Press Start 2P", "Courier New", monospace';
@@ -267,15 +270,33 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
 
                 // Every vision.pt detection of the latest analysed frame
                 if (showDetections && index >= 0 && time - frames[index].t <= MAX_GAP_S) {
-                    ctx.font = `${12 * unit}px sans-serif`;
-                    ctx.lineWidth = Math.max(1, unit);
+                    const lineW = Math.max(3, 4 * unit);
+                    const fontPx = Math.max(14, 22 * unit);
+                    const padX = 6 * unit;
+                    const padY = 4 * unit;
+
+                    ctx.font = `bold ${fontPx}px sans-serif`;
+                    ctx.textBaseline = "middle";
+                    ctx.lineWidth = lineW;
+
                     for (const [cls, conf, x1, y1, x2, y2] of frames[index].det) {
-                        ctx.strokeStyle = "rgba(255,255,255,0.75)";
+                        const colour = DET_COLOURS[cls % DET_COLOURS.length];
+
+                        ctx.strokeStyle = colour;
                         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-                        ctx.fillStyle = "rgba(255,255,255,0.9)";
-                        ctx.fillText(`${data.classes[cls] ?? cls} ${conf.toFixed(2)}`,
-                                    x1, Math.max(12 * unit, y1 - 3 * unit));
+
+                        // Label on a solid chip so it never disappears into the video
+                        const text = `${data.classes[cls] ?? cls} ${conf.toFixed(2)}`;
+                        const chipW = ctx.measureText(text).width + 2 * padX;
+                        const chipH = fontPx + 2 * padY;
+                        const chipY = y1 - chipH >= 0 ? y1 - chipH : y1;   // flip inside if at the top edge
+
+                        ctx.fillStyle = colour;
+                        ctx.fillRect(x1 - lineW / 2, chipY, chipW, chipH);
+                        ctx.fillStyle = "#000000";
+                        ctx.fillText(text, x1 - lineW / 2 + padX, chipY + chipH / 2);
                     }
+                    ctx.textBaseline = "alphabetic";
                 }
 
                 // Tracked players on the court, with their court position
@@ -285,29 +306,31 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
                         const colour = colourFor(p.id);
 
                         ctx.strokeStyle = colour;
-                        ctx.lineWidth = Math.max(2, 2 * unit);
+                        ctx.lineWidth = Math.max(4, 5 * unit);
                         ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
 
                         // Foot point: midpoint of the bottom edge of the box
                         const fx = (x1 + x2) / 2;
                         ctx.fillStyle = "#000000";
                         ctx.beginPath();
-                        ctx.arc(fx, y2, 6 * unit, 0, 2 * Math.PI);
+                        ctx.arc(fx, y2, 9 * unit, 0, 2 * Math.PI);
                         ctx.fill();
                         ctx.fillStyle = "#ffff00";
                         ctx.beginPath();
-                        ctx.arc(fx, y2, 4 * unit, 0, 2 * Math.PI);
+                        ctx.arc(fx, y2, 6 * unit, 0, 2 * Math.PI);
                         ctx.fill();
 
                         const label = `P${p.id}  ${p.x.toFixed(2)}, ${p.y.toFixed(2)} m`;
-                        ctx.font = `bold ${15 * unit}px sans-serif`;
-                        ctx.lineWidth = 4 * unit;
+                        const labelY = Math.max(24 * unit, y1 - 10 * unit);
+                        ctx.font = `bold ${Math.max(14, 24 * unit)}px sans-serif`;
+                        ctx.lineWidth = 6 * unit;
                         ctx.strokeStyle = "#000000";
-                        ctx.strokeText(label, x1, Math.max(16 * unit, y1 - 6 * unit));
+                        ctx.strokeText(label, x1, labelY);
                         ctx.fillStyle = colour;
-                        ctx.fillText(label, x1, Math.max(16 * unit, y1 - 6 * unit));
+                        ctx.fillText(label, x1, labelY);
                     }
                 }
+
             }
 
             request = requestAnimationFrame(draw);
@@ -323,7 +346,7 @@ function VideoOverlay({ data, videoRef, showDetections, showPlayers, showCourt }
             width={frameW}
             height={frameH}
             style={{ position: "absolute", left: 0, top: 0, width: "100%", height: "100%",
-                     pointerEvents: "none" }}
+                     objectFit: "contain", pointerEvents: "none" }}
         />
     );
 }
@@ -575,6 +598,38 @@ function ResultStage({ item, data, leaving }) {
     const [frameW, frameH] = data.frame_size;
     const duration = data.frames.length > 0 ? data.frames[data.frames.length - 1].t : 0;
 
+        const videoBoxRef = useRef(null);
+    const [isFullscreen, setIsFullscreen] = useState(false);
+
+    useEffect(() => {
+        const onChange = () => {
+            const el = document.fullscreenElement || document.webkitFullscreenElement;
+            setIsFullscreen(el === videoBoxRef.current);
+        };
+        document.addEventListener("fullscreenchange", onChange);
+        document.addEventListener("webkitfullscreenchange", onChange);
+        return () => {
+            document.removeEventListener("fullscreenchange", onChange);
+            document.removeEventListener("webkitfullscreenchange", onChange);
+        };
+    }, []);
+
+    // Fullscreen the wrapper (video + overlay canvas), not just the <video>
+    const toggleFullscreen = () => {
+        const box = videoBoxRef.current;
+        if (!box) return;
+        const current = document.fullscreenElement || document.webkitFullscreenElement;
+        if (current) {
+            (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        } else if (box.requestFullscreen) {
+            box.requestFullscreen();
+        } else if (box.webkitRequestFullscreen) {
+            box.webkitRequestFullscreen();
+        } else if (videoRef.current?.webkitEnterFullscreen) {
+            videoRef.current.webkitEnterFullscreen();   // iPhone Safari: video only, no overlay
+        }
+    };
+
     // The video is played from the file the person uploaded: nothing comes back from the server
     useEffect(() => {
         const url = URL.createObjectURL(item.file);
@@ -791,14 +846,31 @@ function ResultStage({ item, data, leaving }) {
                                 </div>
 
                                 <div className="ga-fit">
-                                    <div className="ga-fit-box ga-fit-box--video" style={{ "--ar": frameW / frameH }}>
+                                    <div
+                                        ref={videoBoxRef}
+                                        className="ga-fit-box ga-fit-box--video"
+                                        style={{
+                                            "--ar": frameW / frameH,
+                                            position: "relative",
+                                            ...(isFullscreen && {
+                                                width: "100%",
+                                                height: "100%",
+                                                maxWidth: "none",
+                                                maxHeight: "none",
+                                                aspectRatio: "auto",
+                                                background: "#000",
+                                            }),
+                                        }}
+                                    >
                                         <video
                                             ref={videoRef}
                                             src={videoUrl || undefined}
                                             controls
+                                            controlsList="nofullscreen"
                                             autoPlay
                                             muted
                                             playsInline
+                                            style={{ width: "100%", height: "100%", objectFit: "contain" }}
                                             onError={(e) =>
                                                 setVideoError(
                                                     MEDIA_ERRORS[e.currentTarget.error?.code] ||
@@ -813,9 +885,18 @@ function ResultStage({ item, data, leaving }) {
                                             showPlayers={showPlayers}
                                             showCourt={showCourt}
                                         />
+                                        <button
+                                            type="button"
+                                            className="ga-fs-btn"
+                                            onClick={toggleFullscreen}
+                                            aria-label={isFullscreen ? "Exit full screen" : "Full screen with analysis"}
+                                            title={isFullscreen ? "Exit full screen" : "Full screen with analysis"}
+                                        >
+                                            {isFullscreen ? "EXIT" : "FULL"}
+                                        </button>
                                     </div>
                                 </div>
-
+                                
                                 {videoError && <p className="ga-note ga-note--error">{videoError}</p>}
 
                             </section>
